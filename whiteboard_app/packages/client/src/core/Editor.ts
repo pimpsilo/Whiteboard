@@ -16,7 +16,7 @@ export interface EditorSync {
 
 /** Active tool the input machine reads. Shape-creation tools carry the kind to spawn. */
 export type Tool =
-  | 'select' | 'pan' | 'sticky' | 'text' | 'frame' | 'connector' | 'image' | 'copystyle'
+  | 'select' | 'pan' | 'sticky' | 'text' | 'frame' | 'table' | 'connector' | 'image' | 'copystyle'
   | { create: Shape['type']; kind?: string };
 
 /** Resize/rotate handle identifiers (screen-space furniture). */
@@ -99,6 +99,9 @@ export class Editor {
   private applyingRemote = false;
 
   // --- transient gesture state for intent handlers ---
+  snapEnabled = true;
+  snapGuides: { axis: 'x' | 'y'; pos: number }[] = [];
+  private lastDragDelta: Point = { x: 0, y: 0 };
   private dragGeom: Map<string, Geom> | null = null;
   private resizeGeom: Map<string, Geom> | null = null;
   private resizeAnchor: Bounds | null = null;
@@ -224,8 +227,9 @@ export class Editor {
       const s = this.byId.get(id);
       if (!s) continue;
       if (pointInShape(s, world.x, world.y)) {
-        // array order = z-order; later in array = on top
-        const z = this.shapes.indexOf(s);
+        // Frames and tables sit behind regular items so sticky notes/shapes inside remain clickable.
+        const tierPenalty = s.type === 'frame' ? 2_000_000 : s.type === 'table' ? 1_000_000 : 0;
+        const z = this.zIndexOf(s.id) - tierPenalty;
         if (z >= topZ) { topZ = z; top = s; }
       }
     }
@@ -462,27 +466,49 @@ export class Editor {
       // ---- drag: snapshot geometry at start, live-move, commit one undo step at end ----
       dragStart: () => {
         this.dragGeom = new Map();
+        this.snapGuides = [];
+        this.lastDragDelta = { x: 0, y: 0 };
         for (const id of this.selection) {
           const s = this.byId.get(id);
-          if (s) this.dragGeom.set(id, geomOf(s));
+          if (!s) continue;
+          this.dragGeom.set(id, geomOf(s));
+          // Moving a frame or table also moves every non-container item whose center lies inside it.
+          if (s.type === 'frame' || s.type === 'table') {
+            for (const child of this.shapes) {
+              if (child.id === s.id || child.type === 'frame' || child.type === 'table' || this.dragGeom.has(child.id)) continue;
+              const cx = child.x + child.width / 2;
+              const cy = child.y + child.height / 2;
+              if (cx >= s.x && cx <= s.x + s.width && cy >= s.y && cy <= s.y + s.height) {
+                this.dragGeom.set(child.id, geomOf(child));
+              }
+            }
+          }
         }
       },
       dragMove: (delta) => {
         if (!this.dragGeom) return;
+        const snapped = this.snapEnabled
+          ? this.computeSnap(this.dragGeom, delta)
+          : { dx: delta.x, dy: delta.y, guides: [] };
+        this.lastDragDelta = { x: snapped.dx, y: snapped.dy };
+        this.snapGuides = snapped.guides;
         for (const [id, g0] of this.dragGeom) {
           const s = this.byId.get(id);
           if (!s) continue;
-          s.x = g0.x + delta.x;
-          s.y = g0.y + delta.y;
+          s.x = g0.x + snapped.dx;
+          s.y = g0.y + snapped.dy;
           this.reindexShape(s);
         }
         this.markScene(); this.markOverlay();
       },
       dragEnd: (delta) => {
         const geom = this.dragGeom; this.dragGeom = null;
+        this.snapGuides = [];
+        this.markOverlay();
         if (!geom) return;
-        if (Math.abs(delta.x) < 0.001 && Math.abs(delta.y) < 0.001) return; // no-op click
-        this.commitGeometry(geom, (s, g0) => { s.x = g0.x + delta.x; s.y = g0.y + delta.y; });
+        const finalDelta = this.snapEnabled ? this.lastDragDelta : delta;
+        if (Math.abs(finalDelta.x) < 0.001 && Math.abs(finalDelta.y) < 0.001) return; // no-op click
+        this.commitGeometry(geom, (s, g0) => { s.x = g0.x + finalDelta.x; s.y = g0.y + finalDelta.y; });
       },
 
       // ---- resize/rotate: snapshot at start, transform live, commit one step at end ----
@@ -642,8 +668,15 @@ export class Editor {
       rotation: 0,
       zIndex: this.shapes.length,
       parentId: null,
-      style: defaultStyle(type === 'sticky' ? { fill: '#fff6b8', stroke: 'none', strokeWidth: 0, align: 'left' } : {}),
+      style: defaultStyle(
+        type === 'sticky'
+          ? { fill: '#fff6b8', stroke: 'none', strokeWidth: 0, align: 'left' }
+          : type === 'table'
+            ? { fill: '#ffffff', stroke: '#c1c7d0', strokeWidth: 1, align: 'left' }
+            : {}
+      ),
       text: '',
+      ...(type === 'table' ? { cells: [['', '', ''], ['', '', ''], ['', '', '']] } : {}),
     };
     return base;
   }
@@ -754,6 +787,71 @@ export class Editor {
       },
     };
     this.undo.push(cmd);
+  }
+
+  setSnapEnabled(enabled: boolean) {
+    this.snapEnabled = enabled;
+    if (!enabled) {
+      this.snapGuides = [];
+      this.markOverlay();
+    }
+  }
+
+  /**
+   * Snap dragged selection bounds to left/center/right and top/middle/bottom
+   * of non-selected shapes within ~8 screen pixels.
+   */
+  private computeSnap(
+    geom: Map<string, Geom>,
+    delta: Point,
+  ): { dx: number; dy: number; guides: { axis: 'x' | 'y'; pos: number }[] } {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const g0 of geom.values()) {
+      const x0 = g0.x + delta.x, y0 = g0.y + delta.y;
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x0 + g0.width > maxX) maxX = x0 + g0.width;
+      if (y0 + g0.height > maxY) maxY = y0 + g0.height;
+    }
+    if (!Number.isFinite(minX)) return { dx: delta.x, dy: delta.y, guides: [] };
+
+    const dragXs = [minX, (minX + maxX) / 2, maxX];
+    const dragYs = [minY, (minY + maxY) / 2, maxY];
+    const tol = 8 / Math.max(0.1, this.viewport.zoom);
+
+    let bestDx = 0, bestXDist = tol, snapXPos: number | null = null;
+    let bestDy = 0, bestYDist = tol, snapYPos: number | null = null;
+
+    for (const s of this.shapes) {
+      if (geom.has(s.id) || s.type === 'connector' || s.type === 'group') continue;
+      const tXs = [s.x, s.x + s.width / 2, s.x + s.width];
+      const tYs = [s.y, s.y + s.height / 2, s.y + s.height];
+      for (const dx0 of dragXs) {
+        for (const tx of tXs) {
+          const d = Math.abs(tx - dx0);
+          if (d < bestXDist) {
+            bestXDist = d;
+            bestDx = tx - dx0;
+            snapXPos = tx;
+          }
+        }
+      }
+      for (const dy0 of dragYs) {
+        for (const ty of tYs) {
+          const d = Math.abs(ty - dy0);
+          if (d < bestYDist) {
+            bestYDist = d;
+            bestDy = ty - dy0;
+            snapYPos = ty;
+          }
+        }
+      }
+    }
+
+    const guides: { axis: 'x' | 'y'; pos: number }[] = [];
+    if (snapXPos !== null) guides.push({ axis: 'x', pos: snapXPos });
+    if (snapYPos !== null) guides.push({ axis: 'y', pos: snapYPos });
+    return { dx: delta.x + bestDx, dy: delta.y + bestDy, guides };
   }
 }
 

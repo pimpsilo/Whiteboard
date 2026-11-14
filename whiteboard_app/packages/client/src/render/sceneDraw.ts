@@ -173,12 +173,12 @@ function drawFrame(ctx: CanvasRenderingContext2D, s: Shape) {
   applyDash(ctx, st);
   ctx.strokeRect(s.x, s.y, s.width, s.height);
   ctx.setLineDash([]);
-  const title = s.name || s.text || 'Frame';
-  const fh = Math.max(12, Math.min(18, s.height * 0.04 + 12));
+  const title = s.text || s.name || 'Frame';
+  const fh = Math.max(13, Math.min(20, s.height * 0.04 + 12));
   ctx.font = `600 ${fh}px Inter, sans-serif`;
   ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
   ctx.fillStyle = '#5e6c84';
-  ctx.fillText(title, s.x + 2, s.y - 3);
+  ctx.fillText(title, s.x, s.y - 4);
 }
 
 function drawImage(ctx: CanvasRenderingContext2D, s: Shape, deps: DrawDeps) {

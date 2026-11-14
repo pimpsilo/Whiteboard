@@ -12,6 +12,7 @@ import { TimerBar } from './ui/TimerBar.js';
 import { PresenceBar } from './ui/PresenceBar.js';
 import { ExportMenu } from './ui/ExportMenu.js';
 import { A11yMirror } from './ui/A11yMirror.js';
+import { ShortcutsModal } from './ui/ShortcutsModal.js';
 
 /**
  * Top-level shell (FW-1). Mounts the canvas layers and performs the INTEGRATION wiring that makes
@@ -73,6 +74,7 @@ export function App() {
   const syncRef = useRef<SyncClient | null>(null);
   const presenceRef = useRef<PresenceManager | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null);
   const [boardId] = useState(resolveBoardId);
   const [boardName, setBoardName] = useState(boardId);
   const [draftBoardName, setDraftBoardName] = useState(boardId);
@@ -82,6 +84,8 @@ export function App() {
     try { return localStorage.getItem(LAST_NAME_KEY) || ''; } catch { return ''; }
   });
   const [colorInput, setColorInput] = useState(selfState.color);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [showShortcuts, setShowShortcuts] = useState(false);
 
   useEffect(() => {
     document.title = `${boardName} — Whiteboard`;
@@ -186,13 +190,19 @@ export function App() {
     };
   }, [boardId]);
 
-  const beginTextEdit = useCallback((id: string) => setEditingId(id), []);
+  const beginTextEdit = useCallback((id: string) => {
+    setEditingCell(null);
+    setEditingId(id);
+  }, []);
 
   // Double-click → edit gesture (dispatched by the Editor/PSM as a conventional event).
   useEffect(() => {
     const onBegin = (e: Event) => {
-      const id = (e as CustomEvent<{ id: string }>).detail?.id;
-      if (id) setEditingId(id);
+      const detail = (e as CustomEvent<{ id: string; cell?: { row: number; col: number } }>).detail;
+      if (detail?.id) {
+        setEditingCell(detail.cell ?? null);
+        setEditingId(detail.id);
+      }
     };
     window.addEventListener('wb:begin-text-edit', onBegin as EventListener);
     return () => window.removeEventListener('wb:begin-text-edit', onBegin as EventListener);
@@ -226,12 +236,21 @@ export function App() {
         return;
       }
 
+      if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setShowShortcuts(false);
+      }
       // Arrow-key nudge (feature 2). Shift = 10px, else 1px, in world units.
       if (k === 'enter' && !mod && ed.selection.size === 1) {
         const id = [...ed.selection][0];
         const s = ed.getShape(id);
-        if (s && s.type !== 'image' && s.type !== 'group' && s.type !== 'table') {
+        if (s && s.type !== 'image' && s.type !== 'group') {
           e.preventDefault();
+          setEditingCell(s.type === 'table' ? { row: 0, col: 0 } : null);
           setEditingId(id);
           return;
         }
@@ -375,6 +394,46 @@ export function App() {
           {boardId} · copy link
         </button>
         <TimerBar editor={editorRef} />
+        <button
+          type="button"
+          aria-pressed={snapEnabled}
+          title="Toggle snap-to-align (left, center, right, top, middle, bottom)"
+          onClick={() => {
+            const next = !snapEnabled;
+            setSnapEnabled(next);
+            editorRef.current?.setSnapEnabled(next);
+          }}
+          style={{
+            fontSize: 12,
+            padding: '4px 10px',
+            borderRadius: 6,
+            border: '1px solid ' + (snapEnabled ? '#2b7fff' : '#c1c7d0'),
+            background: snapEnabled ? '#e9f2ff' : '#fff',
+            color: snapEnabled ? '#0052cc' : '#5e6c84',
+            cursor: 'pointer',
+            fontWeight: 500,
+          }}
+        >
+          {snapEnabled ? 'Snap: On' : 'Snap: Off'}
+        </button>
+        <button
+          type="button"
+          title="Keyboard shortcuts (?)"
+          aria-label="Keyboard shortcuts"
+          onClick={() => setShowShortcuts((v) => !v)}
+          style={{
+            fontSize: 12,
+            padding: '4px 10px',
+            borderRadius: 6,
+            border: '1px solid #c1c7d0',
+            background: '#fff',
+            color: '#42526e',
+            cursor: 'pointer',
+            fontWeight: 500,
+          }}
+        >
+          ? Shortcuts
+        </button>
         <div style={{ flex: 1 }} />
         <button
           type="button"
@@ -404,7 +463,12 @@ export function App() {
         <div ref={stageRef} style={{ position: 'relative', flex: 1, overflow: 'hidden' }}>
           {/* Editor injects <canvas> scene + overlay layers here */}
           <StylePanel editor={editorRef} />
-          <InlineTextEditor editor={editorRef} editingId={editingId} onClose={() => setEditingId(null)} />
+          <InlineTextEditor
+            editor={editorRef}
+            editingId={editingId}
+            editingCell={editingCell}
+            onClose={() => { setEditingId(null); setEditingCell(null); }}
+          />
           {/* Accessibility semantic DOM mirror (A11Y-1..3): visually hidden, SR-navigable. */}
           <A11yMirror editor={editorRef} presence={presenceRef} />
         </div>
@@ -495,6 +559,7 @@ export function App() {
           </form>
         </div>
       )}
+      <ShortcutsModal open={showShortcuts} onClose={() => setShowShortcuts(false)} />
     </div>
   );
 }

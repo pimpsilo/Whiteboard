@@ -22,6 +22,8 @@ export interface InlineTextEditorProps {
   editor: React.MutableRefObject<Editor | null>;
   /** Id of the shape currently being text-edited, or null when not editing. */
   editingId: string | null;
+  /** Optional cell coordinates when editing a table shape. */
+  editingCell?: { row: number; col: number } | null;
   /** Called when editing ends (commit or cancel). */
   onClose: () => void;
   /** Whether to pre-select existing text on open (default true). */
@@ -31,6 +33,7 @@ export interface InlineTextEditorProps {
 export function InlineTextEditor({
   editor,
   editingId,
+  editingCell = null,
   onClose,
   selectOnOpen = true,
 }: InlineTextEditorProps) {
@@ -48,10 +51,19 @@ export function InlineTextEditor({
     }
     const shape = ed.shapes.find((s) => s.id === editingId) ?? null;
     shapeRef.current = shape;
-    const text = shape?.text ?? '';
+    let text = '';
+    if (shape) {
+      if (shape.type === 'table' && editingCell) {
+        text = shape.cells?.[editingCell.row]?.[editingCell.col] ?? '';
+      } else if (shape.type === 'frame') {
+        text = shape.text ?? shape.name ?? 'Frame';
+      } else {
+        text = shape.text ?? '';
+      }
+    }
     originalRef.current = text;
     setValue(text);
-  }, [editor, editingId]);
+  }, [editor, editingId, editingCell]);
 
   // Focus + select after the textarea mounts.
   useLayoutEffect(() => {
@@ -94,12 +106,26 @@ export function InlineTextEditor({
       };
       const cmd: Command = {
         do() {
-          s.text = next;
+          if (s.type === 'table' && editingCell) {
+            const cells = (s.cells ?? [['', '', ''], ['', '', ''], ['', '', '']]).map((r) => [...r]);
+            while (cells.length <= editingCell.row) cells.push([]);
+            while (cells[editingCell.row].length <= editingCell.col) cells[editingCell.row].push('');
+            cells[editingCell.row][editingCell.col] = next;
+            s.cells = cells;
+          } else {
+            s.text = next;
+          }
           forward(s);
           editor2.markScene();
         },
         undo() {
-          s.text = prev;
+          if (s.type === 'table' && editingCell) {
+            const cells = (s.cells ?? [['', '', ''], ['', '', ''], ['', '', '']]).map((r) => [...r]);
+            if (cells[editingCell.row]) cells[editingCell.row][editingCell.col] = prev;
+            s.cells = cells;
+          } else {
+            s.text = prev;
+          }
           forward(s);
           editor2.markScene();
         },
@@ -118,14 +144,24 @@ export function InlineTextEditor({
     if (e.key === 'Escape') {
       e.preventDefault();
       cancel();
-    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-      // Cmd/Ctrl+Enter commits; plain Enter inserts a newline.
+    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || shape.type === 'frame')) {
+      // Cmd/Ctrl+Enter commits (and plain Enter commits frame title); otherwise Enter inserts a newline.
       e.preventDefault();
       commit();
     }
   };
 
   const st = shape.style;
+  const isFrame = shape.type === 'frame';
+  const isTableCell = shape.type === 'table' && editingCell != null;
+  const rows = shape.cells?.length || 3;
+  const cols = shape.cells?.[0]?.length || 3;
+  const cellW = w / cols;
+  const cellH = h / rows;
+  const boxLeft = isTableCell ? tl.x + editingCell!.col * cellW : tl.x;
+  const boxTop = isFrame ? tl.y - 28 : isTableCell ? tl.y + editingCell!.row * cellH : tl.y;
+  const boxWidth = isFrame ? Math.max(160, Math.min(w, 320)) : isTableCell ? Math.max(24, cellW) : Math.max(16, w);
+  const boxHeight = isFrame ? 26 : isTableCell ? Math.max(24, cellH) : Math.max(16, h);
   return (
     <textarea
       ref={taRef}
@@ -136,25 +172,26 @@ export function InlineTextEditor({
       spellCheck={false}
       style={{
         position: 'absolute',
-        left: tl.x,
-        top: tl.y,
-        width: Math.max(16, w),
-        height: Math.max(16, h),
+        left: boxLeft,
+        top: boxTop,
+        width: boxWidth,
+        height: boxHeight,
         // Above both canvas layers (scene z=1, overlay z=2) so it covers SVG art.
         zIndex: 10,
         margin: 0,
-        padding: 4,
+        padding: isFrame ? '2px 6px' : 4,
         boxSizing: 'border-box',
         resize: 'none',
         border: '1px solid #5b9bf7',
+        borderRadius: isFrame ? 4 : 0,
         outline: 'none',
-        background: 'transparent',
-        textAlign: st.align,
-        fontWeight: st.bold ? 700 : 400,
+        background: isFrame || isTableCell ? '#ffffff' : 'transparent',
+        textAlign: isFrame || isTableCell ? 'left' : st.align,
+        fontWeight: isFrame ? 600 : (st.bold ? 700 : 400),
         fontStyle: st.italic ? 'italic' : 'normal',
-        fontSize: st.fontSize * vp.zoom,
+        fontSize: isFrame ? 13 : st.fontSize * vp.zoom,
         fontFamily: st.fontFamily,
-        color: st.textColor,
+        color: isFrame ? '#172b4d' : st.textColor,
         lineHeight: 1.2,
         overflow: 'hidden',
       }}

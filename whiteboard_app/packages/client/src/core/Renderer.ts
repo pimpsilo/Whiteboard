@@ -2,7 +2,6 @@ import {
   worldToScreen,
   portPoint,
   PORTS,
-  findLibraryItem,
   type Shape,
   type Style,
   type Viewport,
@@ -12,6 +11,7 @@ import {
 } from '@wb/shared';
 import type { Editor } from './Editor.js';
 import { renderShapesToPng, type PngExportOptions } from '../render/pngExport.js';
+import { drawLibraryShapeCanvas } from '../render/libraryCanvas.js';
 
 /** Screen-space furniture sizes (constant on-screen, NOT scaled by zoom). */
 const HANDLE_PX = 8;          // resize handle square side
@@ -119,7 +119,12 @@ export class Renderer {
       const s = this.editor.getShape(id);
       if (s) visibleShapes.push(s);
     }
-    visibleShapes.sort((a, b) => this.editor.zIndexOf(a.id) - this.editor.zIndexOf(b.id));
+    visibleShapes.sort((a, b) => {
+      const tier = (s: Shape) => (s.type === 'frame' ? 0 : s.type === 'table' ? 1 : 2);
+      const td = tier(a) - tier(b);
+      if (td !== 0) return td;
+      return this.editor.zIndexOf(a.id) - this.editor.zIndexOf(b.id);
+    });
     for (const s of visibleShapes) {
       this.drawShape(ctx, s, vp);
     }
@@ -248,13 +253,14 @@ export class Renderer {
     applyDash(ctx, st);
     ctx.strokeRect(s.x, s.y, s.width, s.height);
     ctx.setLineDash([]);
-    // frame title tab (drawn in world units; readable because it tracks the frame)
-    const title = s.name || s.text || 'Frame';
-    const fh = Math.max(12, Math.min(18, s.height * 0.04 + 12));
+    // Frame title outside above the top-left edge, rescaled by 1/zoom so it stays readable.
+    const title = s.text || s.name || 'Frame';
+    const zoom = Math.max(0.05, this.editor.viewport.zoom);
+    const fh = Math.min(Math.max(13 / zoom, 11), 120);
     ctx.font = `600 ${fh}px Inter, sans-serif`;
     ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
     ctx.fillStyle = '#5e6c84';
-    ctx.fillText(title, s.x + 2, s.y - 3);
+    ctx.fillText(title, s.x, s.y - 4 / zoom);
   }
 
   private drawImage(ctx: CanvasRenderingContext2D, s: Shape) {
@@ -329,24 +335,9 @@ export class Renderer {
     return null;
   }
 
-  /** Best-effort library-shape rendering: a handful get bespoke silhouettes; the rest are boxes. */
+  /** Library-shape rendering matching `render/shapeSvg.ts` silhouettes. */
   private drawLibraryShape(ctx: CanvasRenderingContext2D, s: Shape) {
-    const kind = s.kind || '';
-    switch (kind) {
-      case 'ellipse': case 'circle': case 'net_cloud': this.pathEllipse(ctx, s); this.fillStroke(ctx, s); break;
-      case 'diamond': this.pathDiamond(ctx, s); this.fillStroke(ctx, s); break;
-      case 'triangle': case 'vsm_inventory': this.pathTriangle(ctx, s); this.fillStroke(ctx, s); break;
-      case 'parallelogram': this.pathParallelogram(ctx, s); this.fillStroke(ctx, s); break;
-      case 'db_cylinder': this.drawCylinder(ctx, s); break;
-      case 'roundrect': {
-        const saved = s.style.radius; (s.style as any).radius = Math.max(10, (s.style.radius ?? 10));
-        this.pathRect(ctx, s); this.fillStroke(ctx, s); (s.style as any).radius = saved; break;
-      }
-      default: this.pathRect(ctx, s); this.fillStroke(ctx, s); break;
-    }
-    // label: shape text, else the library item's human label as a hint
-    const label = s.text ?? (findLibraryItem(kind)?.label);
-    if (label) this.drawLabelText(ctx, s, label, 6);
+    drawLibraryShapeCanvas(ctx, s, (c, shape, text, pad) => this.drawLabelText(c, shape, text, pad));
   }
 
   private drawCylinder(ctx: CanvasRenderingContext2D, s: Shape) {
@@ -414,6 +405,27 @@ export class Renderer {
       const b = worldToScreen(vp, psm.connectDraft.to.x, psm.connectDraft.to.y);
       ctx.strokeStyle = '#5b9bf7'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    // 4b) snap alignment guides
+    if (ed.snapGuides.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = '#ec4899';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      for (const g of ed.snapGuides) {
+        const sp = worldToScreen(vp, g.axis === 'x' ? g.pos : 0, g.axis === 'y' ? g.pos : 0);
+        ctx.beginPath();
+        if (g.axis === 'x') {
+          ctx.moveTo(Math.round(sp.x) + 0.5, 0);
+          ctx.lineTo(Math.round(sp.x) + 0.5, this.cssH);
+        } else {
+          ctx.moveTo(0, Math.round(sp.y) + 0.5);
+          ctx.lineTo(this.cssW, Math.round(sp.y) + 0.5);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // 5) remote presence cursors + selections (ephemeral; drawn only, never persisted)

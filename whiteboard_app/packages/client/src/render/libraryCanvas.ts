@@ -326,3 +326,4 @@ export function drawLibraryShapeCanvas(
   const label = s.text ?? findLibraryItem(kind)?.label;
   if (label) drawLabelText(ctx, s, label, 6);
 }
+

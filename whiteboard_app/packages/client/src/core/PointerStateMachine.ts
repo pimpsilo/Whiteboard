@@ -68,19 +68,28 @@ export class PointerStateMachine {
   }
   private toolCreate(): { type: Shape['type']; kind?: string } | null {
     const t = this.editor.activeTool as Tool;
-    if (t === 'sticky' || t === 'text' || t === 'frame') return { type: t };
+    if (t === 'sticky' || t === 'text' || t === 'frame' || t === 'table') return { type: t };
     return (typeof t === 'object' && 'create' in t) ? { type: t.create, kind: t.kind } : null;
   }
 
   private onDblClick(e: MouseEvent) {
     if (e.target !== this.stage && e.target !== this.editor.renderer.scene && e.target !== this.editor.renderer.overlay) return;
     const sp = this.stagePoint(e);
-    const hit = this.editor.hitTest(this.editor.toWorld(sp.x, sp.y));
-    if (!hit || hit.type === 'image' || hit.type === 'group' || hit.type === 'table') return;
+    const world = this.editor.toWorld(sp.x, sp.y);
+    const hit = this.editor.hitTest(world);
+    if (!hit || hit.type === 'image' || hit.type === 'group') return;
     this.editor.selection.clear();
     this.editor.selection.add(hit.id);
     this.editor.markOverlay();
-    try { window.dispatchEvent(new CustomEvent('wb:begin-text-edit', { detail: { id: hit.id } })); } catch { /* non-DOM */ }
+    let cell: { row: number; col: number } | undefined;
+    if (hit.type === 'table') {
+      const rows = hit.cells?.length || 3;
+      const cols = hit.cells?.[0]?.length || 3;
+      const col = Math.max(0, Math.min(cols - 1, Math.floor(((world.x - hit.x) / Math.max(1, hit.width)) * cols)));
+      const row = Math.max(0, Math.min(rows - 1, Math.floor(((world.y - hit.y) / Math.max(1, hit.height)) * rows)));
+      cell = { row, col };
+    }
+    try { window.dispatchEvent(new CustomEvent('wb:begin-text-edit', { detail: { id: hit.id, cell } })); } catch { /* non-DOM */ }
   }
 
   /** Which selection handle (if any) is under a screen point — constant on-screen tolerance. */
@@ -262,7 +271,11 @@ export class PointerStateMachine {
         if (create && this.start) {
           let b = this.norm(this.start, world);
           // click (no drag) => default-sized shape at the point
-          if (b.x1 - b.x0 < 2 && b.y1 - b.y0 < 2) b = { x0: this.start.x, y0: this.start.y, x1: this.start.x + 120, y1: this.start.y + 80 };
+          if (b.x1 - b.x0 < 2 && b.y1 - b.y0 < 2) {
+            const dw = create.type === 'table' ? 420 : create.type === 'frame' ? 360 : 120;
+            const dh = create.type === 'table' ? 240 : create.type === 'frame' ? 240 : 80;
+            b = { x0: this.start.x, y0: this.start.y, x1: this.start.x + dw, y1: this.start.y + dh };
+          }
           this.editor.intents.createShape?.(create.type, create.kind, b);
         }
         break;

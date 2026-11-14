@@ -23,6 +23,8 @@ const TOOLS: ToolDef[] = [
   { id: 'pan', label: 'Pan', shortcut: 'p', mode: 'panning', glyph: '✋' },
   { id: 'sticky', label: 'Sticky note', shortcut: 'n', mode: 'drawing', glyph: '▧' },
   { id: 'text', label: 'Text', shortcut: 't', mode: 'drawing', glyph: 'T' },
+  { id: 'frame', label: 'Frame', shortcut: 'f', mode: 'drawing', glyph: '⊞' },
+  { id: 'table', label: 'Table', shortcut: 'b', mode: 'drawing', glyph: '▦' },
   { id: 'connector', label: 'Connector', shortcut: 'c', mode: 'connecting', glyph: '↳' },
   { id: 'image', label: 'Image', shortcut: 'i', glyph: '🖼' },
   { id: 'copystyle', label: 'Format copy', shortcut: 'F', mode: 'copystyle', glyph: '🖌' },
@@ -81,7 +83,7 @@ export function Toolbar({
         setLibOpen((v) => !v);
         return;
       }
-      if (e.key === 'F' || (e.key === 'f' && !e.shiftKey)) {
+      if (e.key === 'F' && e.shiftKey) {
         const fmt = TOOLS.find((t) => t.id === 'copystyle');
         if (fmt) { e.preventDefault(); pickTool(fmt); }
         return;
