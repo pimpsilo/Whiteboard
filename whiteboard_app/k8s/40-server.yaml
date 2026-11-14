@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Service
+metadata: { name: server, namespace: whiteboard }
+spec:
+  selector: { app: wb-server }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: wb-server, namespace: whiteboard }
+spec:
+  replicas: 1          # see k8s/README.md — multi-replica needs per-board sticky routing
+  selector: { matchLabels: { app: wb-server } }
+  template:
+    metadata: { labels: { app: wb-server } }
+    spec:
+      containers:
+        - name: server
+          image: REGISTRY/whiteboard-server:0.1.0   # <-- your built server image
+          envFrom:
+            - { configMapRef: { name: wb-config } }
+            - { secretRef: { name: wb-secret } }
+          ports: [{ containerPort: 8080 }]
+          volumeMounts: [{ name: assets, mountPath: /app/data/assets }]
+          readinessProbe: { tcpSocket: { port: 8080 }, initialDelaySeconds: 5, periodSeconds: 10 }
+          livenessProbe:  { tcpSocket: { port: 8080 }, initialDelaySeconds: 15, periodSeconds: 20 }
+          resources: { requests: { cpu: "250m", memory: "256Mi" }, limits: { cpu: "1", memory: "1Gi" } }
+      volumes:
+        - name: assets
+          persistentVolumeClaim: { claimName: wb-assets }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: wb-assets, namespace: whiteboard }
+spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: 20Gi } } }

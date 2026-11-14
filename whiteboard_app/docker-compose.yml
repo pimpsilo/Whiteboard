@@ -1,0 +1,54 @@
+# On-host, air-gapped-capable stack. No external/runtime internet dependency.
+# Everything (frontend, sync server, DB, object storage) runs on the company host.
+#
+# All credentials below are injected from the environment (.env) with LOCAL DEV
+# fallbacks via ${VAR:-default}. No real secret is committed. For production,
+# set WB_DB_PASSWORD / WB_S3_ACCESS_KEY / WB_S3_SECRET_KEY in your secrets
+# manager. Nothing here reaches any third-party host: every service hostname
+# resolves on the compose network only.
+services:
+  client:
+    build: { context: ., dockerfile: packages/client/Dockerfile }
+    # nginx serves the SPA, terminates TLS, and reverse-proxies /assets + /ws to
+    # the server service. Talks ONLY to the on-host server (no external upstream).
+    ports:
+      - "8081:80"               # HTTP (dev / redirect-to-HTTPS target in prod)
+      - "8443:443"              # HTTPS (prod) - needs the certs volume below + :443 block in nginx.conf
+    # Mount the TLS cert + key (read-only) for TLS termination at nginx. Paths map
+    # to WB_TLS_CERT_PATH / WB_TLS_KEY_PATH. NEVER commit real keys - provide them
+    # on the host (secrets manager / mounted file). Uncomment for a TLS deploy:
+    # volumes:
+    #   - ${WB_TLS_CERT_PATH:-./certs/wb.crt}:/etc/nginx/certs/wb.crt:ro
+    #   - ${WB_TLS_KEY_PATH:-./certs/wb.key}:/etc/nginx/certs/wb.key:ro
+    depends_on: [server]
+  server:
+    build: { context: ., dockerfile: packages/server/Dockerfile }
+    environment:
+      WB_PORT: "8080"
+      WB_DB_URL: "postgres://wb:${WB_DB_PASSWORD:-wb}@postgres:5432/whiteboard"
+      WB_S3_ENDPOINT: "http://minio:9000"
+      WB_S3_BUCKET: "whiteboard-assets"
+      WB_S3_ACCESS_KEY: "${WB_S3_ACCESS_KEY:-minioadmin}"
+      WB_S3_SECRET_KEY: "${WB_S3_SECRET_KEY:-minioadmin}"
+      # Runtime egress allow-list - server refuses to dial anything outside this set.
+      WB_ALLOWED_EGRESS: "localhost,127.0.0.1,postgres,minio,client"
+      WB_ASSET_DIR: "/app/data/assets"
+    ports: ["8080:8080"]
+    volumes: ["wbdata:/app/data"]   # SQLite fallback persistence (if not using postgres)
+    depends_on: [postgres, minio]
+  postgres:
+    image: postgres:16-alpine        # pre-pull / mirror into the air-gapped registry
+    environment:
+      POSTGRES_USER: wb
+      POSTGRES_PASSWORD: "${WB_DB_PASSWORD:-wb}"
+      POSTGRES_DB: whiteboard
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+  minio:
+    image: minio/minio:latest        # self-hosted S3-compatible object storage
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${WB_S3_ACCESS_KEY:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${WB_S3_SECRET_KEY:-minioadmin}"
+    volumes: ["miniodata:/data"]
+    ports: ["9000:9000","9001:9001"]
+volumes: { pgdata: {}, miniodata: {}, wbdata: {} }

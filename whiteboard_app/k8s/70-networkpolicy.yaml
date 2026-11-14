@@ -1,0 +1,24 @@
+# Egress lock: default-deny, then allow ONLY in-namespace traffic + DNS. Enforces the zero-third-party
+# -egress IP guarantee at the network layer (belt-and-suspenders with the app allow-list + CI check).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-egress, namespace: whiteboard }
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    # DNS only (CoreDNS)
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    # intra-namespace (client<->server<->postgres<->minio)
+    - to: [{ podSelector: {} }]
+  # NOTE: no rule permits egress to the public internet — that is the point.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-ingress-to-services, namespace: whiteboard }
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from: [{ podSelector: {} }, { namespaceSelector: { matchLabels: { name: ingress-nginx } } }]

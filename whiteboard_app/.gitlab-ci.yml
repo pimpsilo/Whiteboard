@@ -1,0 +1,32 @@
+# CI (GitLab equivalent of .github/workflows/ci.yml). Internal runners + registry only (air-gapped).
+stages: [verify, egress, images]
+default:
+  image: node:22                 # pull from internal registry mirror in air-gap
+  tags: [company-runner]
+
+verify:
+  stage: verify
+  script:
+    - npm ci
+    - npm -w @wb/shared run build
+    - npx tsc -b
+    - npm test
+    - npx playwright install --with-deps chromium
+    - npm -w @wb/client run test:e2e
+
+egress-gate:                      # hard release gate — zero third-party egress
+  stage: egress
+  script:
+    - npm ci
+    - npx vitest run packages/server/src/__tests__/adversary/egress_static_scan.test.ts packages/server/src/__tests__/egress_guard.test.ts
+
+images:
+  stage: images
+  rules: [{ if: '$CI_COMMIT_BRANCH == "main"' }]
+  image: docker:27
+  services: [docker:27-dind]
+  script:
+    - docker build -f packages/server/Dockerfile -t "$INTERNAL_REGISTRY/whiteboard-server:$CI_COMMIT_SHORT_SHA" .
+    - docker build -f packages/client/Dockerfile -t "$INTERNAL_REGISTRY/whiteboard-client:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$INTERNAL_REGISTRY/whiteboard-server:$CI_COMMIT_SHORT_SHA"
+    - docker push "$INTERNAL_REGISTRY/whiteboard-client:$CI_COMMIT_SHORT_SHA"

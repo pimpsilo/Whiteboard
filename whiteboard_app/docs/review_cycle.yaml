@@ -1,0 +1,40 @@
+# HITL cadence for the Amazon-Quick-native build.
+# There is NO external runner. The orchestrator IS Amazon Quick (a chat agent). Two modes:
+
+mode: checkpoint_per_wave        # default for an interactive chat session
+# mode: scheduled_orchestrator   # for hands-off, truly time-based advancement (see schedule:)
+
+# --- Interactive mode: review at wave boundaries (not a wall clock) ---
+checkpoint_per_wave:
+  pause_for_human_after_each_wave: true
+  parallelism: task_group        # builders/adversaries run as parallel background tasks
+  share_workspace: true          # all sub-agents read/write the same scaffold
+  hard_stop_gates:
+    - change_to_shared_interfaces
+    - wave_reconciliation_merge
+    - ip_egress_boundary_change
+    - contract_delete_or_abi_break
+
+# --- Scheduled mode: genuine recurring cadence via a Quick Schedule ---
+scheduled_orchestrator:
+  interval: "every 1 hour"       # or "daily 09:00"; set in Schedule Management, not here
+  agent: orchestrator            # an agent whose instructions = docs/agents/orchestrator.md
+  per_run:
+    - advance_one_wave
+    - run_checks: [unit, e2e_two_client, egress_assertion, wbx_roundtrip]
+    - post_review_packet_to_feed
+    - stop_at_next_hard_stop_gate # waits for human approval before the next scheduled run proceeds
+  human_review: async_from_activity_feed
+
+review_packet:
+  - feature_burndown
+  - test_status
+  - adversary_findings           # failing test + cited spec clause
+  - decisions_needed             # rendered as a decision card in chat / feed
+  - diffs_by_agent
+
+waves:
+  - { id: 0, name: contract-freeze, agents: [B1], blocking: true }
+  - { id: 1, name: core-parallel, agents: [B2,B3,B4,B5], adversaries: [A1,A2,A3] }
+  - { id: 2, name: features-parallel, agents: [B6,B7,B8], adversaries: [A4] }
+  - { id: continuous, name: integration, agents: [orchestrator], runs: [e2e_two_client, egress_assertion, wbx_roundtrip] }

@@ -1,0 +1,55 @@
+# CI — build + type-check + test + egress gate. On-host runners / internal registry only.
+# Mirror actions into your enterprise instance; do NOT pull from the public internet in an air-gapped setup.
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request: { branches: [main] }
+
+jobs:
+  build-test:
+    runs-on: [self-hosted, linux]          # company runner; not github-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }        # node:sqlite needs >=22
+      - name: Install (offline-friendly)
+        run: npm ci                          # use an internal registry / vendored cache in air-gap
+      - name: Build shared contract first
+        run: npm -w @wb/shared run build
+      - name: Type-check (all packages)
+        run: npx tsc -b
+      - name: Unit + adversary tests
+        run: npm test                        # shared + server suites (incl. adversary/*)
+      - name: E2E two-client + egress assertion
+        run: |
+          npx playwright install --with-deps chromium
+          npm -w @wb/client run test:e2e
+
+  egress-gate:                               # hard release gate — zero third-party egress
+    runs-on: [self-hosted, linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Static egress scan (fails on any non-allowlisted host in src)
+        run: |
+          npm ci
+          npx vitest run packages/server/src/__tests__/adversary/egress_static_scan.test.ts \
+                         packages/server/src/__tests__/egress_guard.test.ts
+
+  images:                                    # build + push on main only
+    needs: [build-test, egress-gate]
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build + push server image
+        run: |
+          docker build -f packages/server/Dockerfile -t "$REGISTRY/whiteboard-server:${GITHUB_SHA::7}" .
+          docker push "$REGISTRY/whiteboard-server:${GITHUB_SHA::7}"
+      - name: Build + push client image
+        run: |
+          docker build -f packages/client/Dockerfile -t "$REGISTRY/whiteboard-client:${GITHUB_SHA::7}" .
+          docker push "$REGISTRY/whiteboard-client:${GITHUB_SHA::7}"
+    env:
+      REGISTRY: ${{ vars.INTERNAL_REGISTRY }}   # e.g. registry.company.internal/whiteboard

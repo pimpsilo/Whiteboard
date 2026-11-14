@@ -1,0 +1,27 @@
+# TLS + SSO. Terminate SSO at the ingress/oauth2-proxy and inject x-wb-principal AFTER stripping any
+# inbound value (anti-spoof). Annotations shown for ingress-nginx; adapt to your controller.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: whiteboard
+  namespace: whiteboard
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Strip any client-supplied principal, then set from the validated SSO session:
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      proxy_set_header x-wb-principal "";
+      # after oauth2-proxy auth, map its verified identity header -> x-wb-principal
+      proxy_set_header x-wb-principal $http_x_auth_request_email;
+    nginx.ingress.kubernetes.io/auth-url: "https://$host/oauth2/auth"
+    nginx.ingress.kubernetes.io/auth-signin: "https://$host/oauth2/start?rd=$escaped_request_uri"
+spec:
+  tls:
+    - hosts: ["whiteboard.company.internal"]      # <-- your host
+      secretName: wb-tls                           # <-- company-issued cert in a TLS secret
+  rules:
+    - host: whiteboard.company.internal
+      http:
+        paths:
+          - { path: /ws,     pathType: Prefix, backend: { service: { name: server, port: { number: 8080 } } } }
+          - { path: /assets, pathType: Prefix, backend: { service: { name: server, port: { number: 8080 } } } }
+          - { path: /,       pathType: Prefix, backend: { service: { name: client, port: { number: 80 } } } }

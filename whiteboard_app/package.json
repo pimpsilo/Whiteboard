@@ -1,0 +1,22 @@
+{
+  "name": "whiteboard-app",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/shared",
+    "packages/client",
+    "packages/server"
+  ],
+  "scripts": {
+    "dev": "npm-run-all --parallel dev:server dev:client",
+    "dev:client": "npm -w @wb/client run dev",
+    "dev:server": "npm -w @wb/server run dev",
+    "build": "npm -w @wb/shared run build && npm -w @wb/client run build && npm -w @wb/server run build",
+    "test": "npm -w @wb/shared run test && npm -w @wb/server run test",
+    "test:e2e": "npm -w @wb/client run test:e2e"
+  },
+  "devDependencies": {
+    "npm-run-all": "^4.1.5",
+    "typescript": "^5.4.0"
+  }
+}

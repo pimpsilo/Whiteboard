@@ -1,0 +1,27 @@
+{
+  "name": "@wb/server",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@wb/shared": "*",
+    "ws": "^8.17.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.10",
+    "tsx": "^4.15.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0",
+    "@types/node": "^22.5.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "WS sync server. Uses node:sqlite (Node >=22). For <22, npm i better-sqlite3 and swap the import in db.ts."
+}

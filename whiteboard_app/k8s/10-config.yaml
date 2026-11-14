@@ -1,0 +1,24 @@
+# Non-secret config.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: wb-config, namespace: whiteboard }
+data:
+  WB_PORT: "8080"
+  WB_S3_ENDPOINT: "http://minio:9000"
+  WB_S3_BUCKET: "whiteboard-assets"
+  WB_ASSET_DIR: "/app/data/assets"
+  # Egress allow-list (CI/app asserts the running app contacts only these):
+  WB_ALLOWED_EGRESS: "localhost,127.0.0.1,postgres,minio,client,server"
+---
+# Secret — PLACEHOLDERS ONLY. Replace via SealedSecret/ExternalSecret; do NOT commit real values.
+apiVersion: v1
+kind: Secret
+metadata: { name: wb-secret, namespace: whiteboard }
+type: Opaque
+stringData:
+  WB_DB_URL: "[REDACTED_CONN_STRING]://wb:CHANGE_ME@postgres:5432/whiteboard"
+  POSTGRES_USER: "wb"
+  POSTGRES_PASSWORD: "CHANGE_ME"
+  POSTGRES_DB: "whiteboard"
+  WB_S3_ACCESS_KEY: "CHANGE_ME"
+  WB_S3_SECRET_KEY: "CHANGE_ME"
