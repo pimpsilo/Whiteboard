@@ -7,6 +7,7 @@ import {
   type Style,
 } from '@wb/shared';
 import type { Editor } from '../core/Editor.js';
+import type { Command } from '../core/UndoStack.js';
 import {
   applyStyleToSelection,
   mixedKeys,
@@ -237,11 +238,178 @@ export function StylePanel({ editor }: { editor: React.MutableRefObject<Editor |
     fontFamily: 'Inter, sans-serif',
   };
 
+  const tableShape = sel.length === 1 && sel[0].type === 'table' ? sel[0] : null;
+  const mutateTableCells = (transform: (cells: string[][]) => string[][]) => {
+    if (!tableShape) return;
+    const prev = (tableShape.cells ?? [['', '', ''], ['', '', ''], ['', '', '']]).map((r) => [...r]);
+    const prevColWidths = tableShape.colWidths ? [...tableShape.colWidths] : undefined;
+    const prevRowHeights = tableShape.rowHeights ? [...tableShape.rowHeights] : undefined;
+    const next = transform(prev.map((r) => [...r]));
+    const nextRows = next.length;
+    const nextCols = next[0]?.length || 1;
+    const adjustFracs = (arr: number[] | undefined, count: number): number[] | undefined => {
+      if (!arr) return undefined;
+      if (arr.length === count) return [...arr];
+      const resized = arr.length < count
+        ? [...arr, ...Array(count - arr.length).fill(1 / Math.max(1, arr.length))]
+        : arr.slice(0, count);
+      const sum = resized.reduce((a, b) => a + b, 0) || 1;
+      return resized.map((v) => v / sum);
+    };
+    const nextColWidths = adjustFracs(prevColWidths, nextCols);
+    const nextRowHeights = adjustFracs(prevRowHeights, nextRows);
+    const cmd: Command = {
+      do() {
+        tableShape.cells = next.map((r) => [...r]);
+        tableShape.colWidths = nextColWidths ? [...nextColWidths] : undefined;
+        tableShape.rowHeights = nextRowHeights ? [...nextRowHeights] : undefined;
+        ed.updateShape({ ...tableShape, cells: tableShape.cells, colWidths: tableShape.colWidths, rowHeights: tableShape.rowHeights });
+        rerender();
+      },
+      undo() {
+        tableShape.cells = prev.map((r) => [...r]);
+        tableShape.colWidths = prevColWidths ? [...prevColWidths] : undefined;
+        tableShape.rowHeights = prevRowHeights ? [...prevRowHeights] : undefined;
+        ed.updateShape({ ...tableShape, cells: tableShape.cells, colWidths: tableShape.colWidths, rowHeights: tableShape.rowHeights });
+        rerender();
+      },
+    };
+    ed.undo.push(cmd);
+  };
+
   return (
     <div aria-label="Style inspector" style={panelStyle}>
       <div style={{ padding: '8px 10px', borderBottom: '1px solid #ebecf0', fontSize: 12, color: '#5e6c84' }}>
         {sel.length} object{sel.length === 1 ? '' : 's'} selected
       </div>
+
+      {/* ARRANGE */}
+      <Section title="Arrange">
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+          <button
+            type="button"
+            onClick={() => ed.bringToFront()}
+            title="Bring to front (Cmd/Ctrl+Shift+])"
+            style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: 'pointer' }}
+          >
+            To Front
+          </button>
+          <button
+            type="button"
+            onClick={() => ed.bringForward()}
+            title="Bring forward (Cmd/Ctrl+])"
+            style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: 'pointer' }}
+          >
+            Forward
+          </button>
+          <button
+            type="button"
+            onClick={() => ed.sendBackward()}
+            title="Send backward (Cmd/Ctrl+[)"
+            style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: 'pointer' }}
+          >
+            Backward
+          </button>
+          <button
+            type="button"
+            onClick={() => ed.sendToBack()}
+            title="Send to back (Cmd/Ctrl+Shift+[)"
+            style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: 'pointer' }}
+          >
+            To Back
+          </button>
+        </div>
+        {(sel.length >= 2 || ed.canUngroup()) && (
+          <div style={{ display: 'flex', gap: 4, marginTop: 6 }}>
+            <button
+              type="button"
+              disabled={!ed.canGroup()}
+              onClick={() => { ed.group(); rerender(); }}
+              title={ed.canGroup() ? 'Group selected shapes (Cmd/Ctrl+G)' : 'Select 2+ shapes outside tables to group'}
+              style={{
+                flex: 1,
+                fontSize: 11,
+                padding: '4px 6px',
+                border: '1px solid #c1c7d0',
+                borderRadius: 4,
+                background: '#fff',
+                color: ed.canGroup() ? '#172b4d' : '#a5adba',
+                cursor: ed.canGroup() ? 'pointer' : 'not-allowed',
+              }}
+            >
+              Group
+            </button>
+            <button
+              type="button"
+              disabled={!ed.canUngroup()}
+              onClick={() => { ed.ungroup(); rerender(); }}
+              title="Ungroup selection (Cmd/Ctrl+Shift+G)"
+              style={{
+                flex: 1,
+                fontSize: 11,
+                padding: '4px 6px',
+                border: '1px solid #c1c7d0',
+                borderRadius: 4,
+                background: '#fff',
+                color: ed.canUngroup() ? '#172b4d' : '#a5adba',
+                cursor: ed.canUngroup() ? 'pointer' : 'not-allowed',
+              }}
+            >
+              Ungroup
+            </button>
+          </div>
+        )}
+      </Section>
+
+      {/* TABLE */}
+      {tableShape && (() => {
+        const rows = tableShape.cells?.length || 1;
+        const cols = tableShape.cells?.[0]?.length || 1;
+        return (
+          <Section title="Table">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, fontSize: 12 }}>
+              <span style={{ color: '#42526e' }}>Rows ({rows})</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  disabled={rows <= 1}
+                  onClick={() => mutateTableCells((c) => (c.length > 1 ? c.slice(0, -1) : c))}
+                  style={{ fontSize: 12, padding: '2px 8px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: rows <= 1 ? 'not-allowed' : 'pointer' }}
+                >
+                  - Row
+                </button>
+                <button
+                  type="button"
+                  onClick={() => mutateTableCells((c) => [...c, Array(c[0]?.length || 1).fill('')])}
+                  style={{ fontSize: 12, padding: '2px 8px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: 'pointer' }}
+                >
+                  + Row
+                </button>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+              <span style={{ color: '#42526e' }}>Cols ({cols})</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  disabled={cols <= 1}
+                  onClick={() => mutateTableCells((c) => c.map((r) => (r.length > 1 ? r.slice(0, -1) : r)))}
+                  style={{ fontSize: 12, padding: '2px 8px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: cols <= 1 ? 'not-allowed' : 'pointer' }}
+                >
+                  - Col
+                </button>
+                <button
+                  type="button"
+                  onClick={() => mutateTableCells((c) => c.map((r) => [...r, '']))}
+                  style={{ fontSize: 12, padding: '2px 8px', border: '1px solid #c1c7d0', borderRadius: 4, background: '#fff', cursor: 'pointer' }}
+                >
+                  + Col
+                </button>
+              </div>
+            </div>
+          </Section>
+        );
+      })()}
 
       {/* FILL */}
       <Section title="Fill">

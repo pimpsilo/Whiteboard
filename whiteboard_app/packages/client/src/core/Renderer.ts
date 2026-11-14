@@ -2,6 +2,7 @@ import {
   worldToScreen,
   portPoint,
   PORTS,
+  tableGrid,
   type Shape,
   type Style,
   type Viewport,
@@ -104,15 +105,20 @@ export class Renderer {
     this.resetScreenTransform(ctx);
     ctx.clearRect(0, 0, this.cssW, this.cssH);
 
-    // Optional board background.
-    const bg = this.editor.background;
-    if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, this.cssW, this.cssH); }
+    // Moleskine-style notebook background or custom color.
+    const bg = this.editor.background || 'plain';
+    const isPattern = bg === 'plain' || bg === 'ruled' || bg === 'dotted' || bg === 'graph';
+    ctx.fillStyle = isPattern ? '#fdfbf7' : bg;
+    ctx.fillRect(0, 0, this.cssW, this.cssH);
 
     // Cull to visible via the shared SpatialIndex (O(visible), not O(total)).
     const area = this.viewportWorldBounds();
     const visible = this.editor.index.query(area);
 
     this.applyWorldTransform(ctx);
+    if (isPattern && bg !== 'plain') {
+      this.drawNotebookPattern(ctx, bg, area, vp.zoom);
+    }
     // Array order = z-order. Sort only the visible subset by z-index.
     const visibleShapes: Shape[] = [];
     for (const id of visible) {
@@ -128,6 +134,70 @@ export class Renderer {
     for (const s of visibleShapes) {
       this.drawShape(ctx, s, vp);
     }
+  }
+
+  private drawNotebookPattern(
+    ctx: CanvasRenderingContext2D,
+    kind: 'ruled' | 'dotted' | 'graph',
+    area: Bounds,
+    zoom: number,
+  ) {
+    let step = kind === 'ruled' ? 28 : 24;
+    while (step * zoom < 8) step *= 2;
+    const xStart = Math.floor(area.x0 / step) * step;
+    const yStart = Math.floor(area.y0 / step) * step;
+    const invZ = 1 / Math.max(0.05, zoom);
+
+    ctx.save();
+    if (kind === 'ruled') {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+      ctx.lineWidth = invZ;
+      ctx.beginPath();
+      for (let y = yStart; y <= area.y1; y += step) {
+        ctx.moveTo(area.x0, y);
+        ctx.lineTo(area.x1, y);
+      }
+      ctx.stroke();
+    } else if (kind === 'dotted') {
+      ctx.fillStyle = 'rgba(100, 116, 139, 0.34)';
+      const r = Math.min(1.25 * invZ, step * 0.06);
+      for (let x = xStart; x <= area.x1; x += step) {
+        for (let y = yStart; y <= area.y1; y += step) {
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else if (kind === 'graph') {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+      ctx.lineWidth = invZ;
+      ctx.beginPath();
+      for (let x = xStart; x <= area.x1; x += step) {
+        ctx.moveTo(x, area.y0);
+        ctx.lineTo(x, area.y1);
+      }
+      for (let y = yStart; y <= area.y1; y += step) {
+        ctx.moveTo(area.x0, y);
+        ctx.lineTo(area.x1, y);
+      }
+      ctx.stroke();
+
+      const major = step * 5;
+      const mxStart = Math.floor(area.x0 / major) * major;
+      const myStart = Math.floor(area.y0 / major) * major;
+      ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+      ctx.beginPath();
+      for (let x = mxStart; x <= area.x1; x += major) {
+        ctx.moveTo(x, area.y0);
+        ctx.lineTo(x, area.y1);
+      }
+      for (let y = myStart; y <= area.y1; y += major) {
+        ctx.moveTo(area.x0, y);
+        ctx.lineTo(area.x1, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawShape(ctx: CanvasRenderingContext2D, s: Shape, vp: Viewport) {
@@ -279,19 +349,19 @@ export class Renderer {
   private drawTable(ctx: CanvasRenderingContext2D, s: Shape) {
     const st = s.style;
     ctx.fillStyle = st.fill || '#ffffff'; ctx.fillRect(s.x, s.y, s.width, s.height);
-    const rows = s.cells?.length || 1;
-    const cols = s.cells?.[0]?.length || 1;
-    const cw = s.width / cols, rh = s.height / rows;
+    const { rows, cols, xs, ys } = tableGrid(s);
     ctx.strokeStyle = st.stroke && st.stroke !== 'none' ? st.stroke : '#c1c7d0';
     ctx.lineWidth = st.strokeWidth > 0 ? st.strokeWidth : 1;
     ctx.beginPath();
-    for (let c = 0; c <= cols; c++) { ctx.moveTo(s.x + c * cw, s.y); ctx.lineTo(s.x + c * cw, s.y + s.height); }
-    for (let r = 0; r <= rows; r++) { ctx.moveTo(s.x, s.y + r * rh); ctx.lineTo(s.x + s.width, s.y + r * rh); }
+    for (let c = 0; c <= cols; c++) { ctx.moveTo(xs[c], s.y); ctx.lineTo(xs[c], s.y + s.height); }
+    for (let r = 0; r <= rows; r++) { ctx.moveTo(s.x, ys[r]); ctx.lineTo(s.x + s.width, ys[r]); }
     ctx.stroke();
     ctx.fillStyle = st.textColor; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.font = fontOf(st);
     if (s.cells) for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-      const txt = s.cells[r]?.[c]; if (txt) ctx.fillText(txt, s.x + c * cw + 4, s.y + r * rh + rh / 2, cw - 8);
+      const cw = xs[c + 1] - xs[c];
+      const rh = ys[r + 1] - ys[r];
+      const txt = s.cells[r]?.[c]; if (txt) ctx.fillText(txt, xs[c] + 4, ys[r] + rh / 2, Math.max(4, cw - 8));
     }
   }
 

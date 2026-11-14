@@ -27,6 +27,8 @@ const EDIT_SHORTCUTS: ShortcutRow[] = [
   { keys: 'Cmd/Ctrl + D', description: 'Duplicate selection' },
   { keys: 'Cmd/Ctrl + G', description: 'Group selected shapes' },
   { keys: 'Cmd/Ctrl + Shift + G', description: 'Ungroup selection' },
+  { keys: 'Cmd/Ctrl + ] / [', description: 'Bring forward / Send backward' },
+  { keys: 'Cmd/Ctrl + Shift + ] / [', description: 'Bring to front / Send to back' },
   { keys: 'Escape', description: 'Cancel tool / Clear selection' },
 ];
 

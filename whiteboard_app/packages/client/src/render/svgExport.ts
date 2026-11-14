@@ -1,5 +1,5 @@
 import {
-  shapeBounds, portPoint, findLibraryItem,
+  shapeBounds, portPoint, findLibraryItem, tableGrid,
   type Shape, type Style, type Bounds, type Port, type ConnectorEnd,
 } from '@wb/shared';
 import { unionBounds } from './sceneDraw.js';
@@ -183,16 +183,16 @@ function shapeInner(s: Shape, byId: Map<string, Shape>, assetData: Map<string, s
     }
     case 'table': {
       const st = s.style;
-      const rows = s.cells?.length || 1, cols = s.cells?.[0]?.length || 1;
-      const cw = s.width / cols, rh = s.height / rows;
+      const { rows, cols, xs, ys } = tableGrid(s);
       let out = `<rect x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}" fill="${esc(st.fill || '#ffffff')}" />`;
       const line = esc(st.stroke && st.stroke !== 'none' ? st.stroke : '#c1c7d0');
       const lw = st.strokeWidth > 0 ? st.strokeWidth : 1;
-      for (let c = 0; c <= cols; c++) out += `<line x1="${s.x + c * cw}" y1="${s.y}" x2="${s.x + c * cw}" y2="${s.y + s.height}" stroke="${line}" stroke-width="${lw}" />`;
-      for (let r = 0; r <= rows; r++) out += `<line x1="${s.x}" y1="${s.y + r * rh}" x2="${s.x + s.width}" y2="${s.y + r * rh}" stroke="${line}" stroke-width="${lw}" />`;
+      for (let c = 0; c <= cols; c++) out += `<line x1="${xs[c]}" y1="${s.y}" x2="${xs[c]}" y2="${s.y + s.height}" stroke="${line}" stroke-width="${lw}" />`;
+      for (let r = 0; r <= rows; r++) out += `<line x1="${s.x}" y1="${ys[r]}" x2="${s.x + s.width}" y2="${ys[r]}" stroke="${line}" stroke-width="${lw}" />`;
       if (s.cells) for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
         const txt = s.cells[r]?.[c];
-        if (txt) out += `<text x="${s.x + c * cw + 4}" y="${s.y + r * rh + rh / 2}" dominant-baseline="middle" ${fontStyle(st)}>${esc(txt)}</text>`;
+        const rh = ys[r + 1] - ys[r];
+        if (txt) out += `<text x="${xs[c] + 4}" y="${ys[r] + rh / 2}" dominant-baseline="middle" ${fontStyle(st)}>${esc(txt)}</text>`;
       }
       return out;
     }

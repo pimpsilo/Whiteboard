@@ -45,10 +45,15 @@ export interface Shape {
   // type-specific:
   assetId?: string;                         // image -> asset in bundle/storage (content-type tracked in .wbx manifest + server sidecar, NOT here)
   cells?: string[][];                       // table
+  colWidths?: number[];                     // normalized column fractions (sum ~ 1)
+  rowHeights?: number[];                    // normalized row fractions (sum ~ 1)
   from?: ConnectorEnd; to?: ConnectorEnd;   // connector (DANGLING POLICY: deleting a bound shape deletes its connectors)
   routing?: 'straight' | 'elbow' | 'curved';
   label?: string;                           // connector label
   meta?: Record<string, unknown>;
+  tags?: string[];
+  updatedBy?: string;
+  updatedAt?: number;
 }
 
 export interface Viewport { scrollX: number; scrollY: number; zoom: number; }
@@ -60,10 +65,14 @@ export interface TimerState {
   remainingMs: number;
 }
 
+export type BoardBackground = 'plain' | 'ruled' | 'dotted' | 'graph';
+
 export interface Board {
   id: string;
   name: string;
   background?: string;
+  ownerId?: string | null;
+  ownerName?: string | null;
   classification?: string | null;  // e.g. "Company Confidential"
   shapes: Shape[];
   viewport?: Viewport;

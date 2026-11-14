@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { worldToScreen, type Shape } from '@wb/shared';
+import { tableGrid, worldToScreen, type Shape } from '@wb/shared';
 import type { Editor } from '../core/Editor.js';
 import type { Command } from '../core/UndoStack.js';
 
@@ -154,12 +154,17 @@ export function InlineTextEditor({
   const st = shape.style;
   const isFrame = shape.type === 'frame';
   const isTableCell = shape.type === 'table' && editingCell != null;
-  const rows = shape.cells?.length || 3;
-  const cols = shape.cells?.[0]?.length || 3;
-  const cellW = w / cols;
-  const cellH = h / rows;
-  const boxLeft = isTableCell ? tl.x + editingCell!.col * cellW : tl.x;
-  const boxTop = isFrame ? tl.y - 28 : isTableCell ? tl.y + editingCell!.row * cellH : tl.y;
+  const grid = isTableCell ? tableGrid(shape) : null;
+  const cIdx = editingCell?.col ?? 0;
+  const rIdx = editingCell?.row ?? 0;
+  const boxLeft = isTableCell && grid ? worldToScreen(vp, grid.xs[cIdx] ?? shape.x, shape.y).x : tl.x;
+  const boxTop = isFrame
+    ? tl.y - 28
+    : isTableCell && grid
+      ? worldToScreen(vp, shape.x, grid.ys[rIdx] ?? shape.y).y
+      : tl.y;
+  const cellW = isTableCell && grid ? ((grid.xs[cIdx + 1] ?? shape.x + shape.width) - (grid.xs[cIdx] ?? shape.x)) * vp.zoom : w;
+  const cellH = isTableCell && grid ? ((grid.ys[rIdx + 1] ?? shape.y + shape.height) - (grid.ys[rIdx] ?? shape.y)) * vp.zoom : h;
   const boxWidth = isFrame ? Math.max(160, Math.min(w, 320)) : isTableCell ? Math.max(24, cellW) : Math.max(16, w);
   const boxHeight = isFrame ? 26 : isTableCell ? Math.max(24, cellH) : Math.max(16, h);
   return (

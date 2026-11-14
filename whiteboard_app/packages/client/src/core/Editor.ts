@@ -84,6 +84,8 @@ export class Editor {
   background?: string;
   boardId = '';
   boardName = 'Untitled board';
+  ownerId: string | null = null;
+  ownerName: string | null = null;
   activeTool: Tool = 'select';
   hoverShapeId: string | null = null;
   presence: PresenceManager | null = null;
@@ -134,13 +136,39 @@ export class Editor {
 
   loadBoard(b: Board) {
     this.shapes = b.shapes;
-    this.background = b.background;
+    this.background = b.background ?? 'plain';
     this.boardId = b.id;
     this.boardName = b.name || b.id || 'Untitled board';
+    if (b.ownerId !== undefined) this.ownerId = b.ownerId;
+    if (b.ownerName !== undefined) this.ownerName = b.ownerName;
     if (b.viewport) this.viewport = b.viewport;
     this.rebuildIndex();
     this.markScene();
-    try { window.dispatchEvent(new CustomEvent('wb:board-renamed', { detail: { name: this.boardName } })); } catch {}
+    this.notifySelection();
+    try {
+      window.dispatchEvent(new CustomEvent('wb:board-renamed', { detail: { name: this.boardName } }));
+      window.dispatchEvent(new CustomEvent('wb:board-background', { detail: { background: this.background } }));
+      window.dispatchEvent(new CustomEvent('wb:board-owner', { detail: { ownerId: this.ownerId, ownerName: this.ownerName } }));
+    } catch {}
+  }
+
+  /** Replace the entire board locally and broadcast a `replace` DocOp (for Board Owner .wbx import). */
+  replaceBoard(b: Board) {
+    this.loadBoard(b);
+    this.emit({
+      kind: 'replace',
+      name: this.boardName,
+      background: this.background,
+      shapes: this.shapes.map(cloneShape),
+    });
+  }
+
+  /** Set notebook background style ('plain' | 'ruled' | 'dotted' | 'graph' or color) and broadcast. */
+  setBackground(background: string) {
+    this.background = background;
+    this.markScene();
+    this.emit({ kind: 'background', background });
+    try { window.dispatchEvent(new CustomEvent('wb:board-background', { detail: { background } })); } catch {}
   }
 
   /** Rename the active board and broadcast a `rename` DocOp to peers. */
@@ -272,6 +300,17 @@ export class Editor {
   /** Emit a DocOp to the sync layer unless we are mid-apply of an inbound op (no echo). */
   private emit(op: DocOp): void {
     if (this.applyingRemote) return;
+    if (op.kind === 'upsert') {
+      const who = this.self?.name || 'Unknown';
+      const now = Date.now();
+      op.shape.updatedBy = who;
+      op.shape.updatedAt = now;
+      const live = this.byId.get(op.shape.id);
+      if (live) {
+        live.updatedBy = who;
+        live.updatedAt = now;
+      }
+    }
     this.sync?.sendOp(op);
   }
 
@@ -318,8 +357,18 @@ export class Editor {
     this.shapes.splice(i, 1);
     this.byId.delete(id);
     this.index.remove(id);
-    this.selection.delete(id);
+    this.refreshZIndexMap();
+    if (this.selection.delete(id)) this.notifySelection();
     this.emit({ kind: 'delete', id });
+  }
+
+  private refreshZIndexMap() {
+    this.zIndexById.clear();
+    for (let i = 0; i < this.shapes.length; i++) {
+      const s = this.shapes[i];
+      s.zIndex = i;
+      this.zIndexById.set(s.id, i);
+    }
   }
 
   /** Ids of connectors that bind (either endpoint) to the given shape id. */
@@ -336,7 +385,7 @@ export class Editor {
   private applyOrder(order: string[]) {
     const pos = new Map(order.map((id, i) => [id, i] as const));
     this.shapes.sort((a, b) => (pos.get(a.id) ?? 0) - (pos.get(b.id) ?? 0));
-    this.shapes.forEach((s, i) => { s.zIndex = i; });
+    this.refreshZIndexMap();
     this.markScene();
     this.emit({ kind: 'reorder', order: this.currentOrder() });
   }
@@ -355,13 +404,13 @@ export class Editor {
         case 'upsert': {
           const s = op.shape;
           const i = this.shapes.findIndex((x) => x.id === s.id);
-          if (i >= 0) this.shapes[i] = s; else this.shapes.push(s);
+          if (i >= 0) this.shapes[i] = s; else { this.shapes.push(s); this.refreshZIndexMap(); }
           this.reindexShape(s);
           break;
         }
         case 'delete': {
           const i = this.shapes.findIndex((x) => x.id === op.id);
-          if (i >= 0) this.shapes.splice(i, 1);
+          if (i >= 0) { this.shapes.splice(i, 1); this.refreshZIndexMap(); }
           this.byId.delete(op.id);
           this.index.remove(op.id);
           this.selection.delete(op.id);
@@ -371,7 +420,7 @@ export class Editor {
         case 'reorder': {
           const pos = new Map(op.order.map((id, i) => [id, i] as const));
           this.shapes.sort((a, b) => (pos.get(a.id) ?? 0) - (pos.get(b.id) ?? 0));
-          this.shapes.forEach((s, i) => { s.zIndex = i; });
+          this.refreshZIndexMap();
           this.markScene();
           break;
         }
@@ -381,6 +430,25 @@ export class Editor {
         case 'rename':
           this.boardName = op.name.trim() || this.boardName;
           try { window.dispatchEvent(new CustomEvent('wb:board-renamed', { detail: { name: this.boardName } })); } catch {}
+          break;
+        case 'background':
+          this.background = op.background;
+          this.markScene();
+          try { window.dispatchEvent(new CustomEvent('wb:board-background', { detail: { background: this.background } })); } catch {}
+          break;
+        case 'replace':
+          this.shapes = op.shapes;
+          if (op.name?.trim()) this.boardName = op.name.trim();
+          if (op.background) this.background = op.background;
+          this.selection.clear();
+          this.rebuildIndex();
+          this.markScene();
+          this.markOverlay();
+          this.notifySelection();
+          try {
+            window.dispatchEvent(new CustomEvent('wb:board-renamed', { detail: { name: this.boardName } }));
+            window.dispatchEvent(new CustomEvent('wb:board-background', { detail: { background: this.background ?? 'plain' } }));
+          } catch {}
           break;
       }
     } finally {
@@ -408,17 +476,45 @@ export class Editor {
     if (dir === 'front') after = [...rest, ...ids];
     else if (dir === 'back') after = [...ids, ...rest];
     else {
-      // forward/backward: shift the contiguous selection block by one within the full order.
+      // forward/backward: move past the next overlapping non-selected shape (or adjacent if none overlap).
       after = [...before];
-      const indices = before.map((id, i) => [id, i] as const).filter(([id]) => this.selection.has(id)).map(([, i]) => i);
+      const selBounds = this.selectionBoundsWorld();
+      const overlapsSel = (id: string) => {
+        if (!selBounds) return true;
+        const sh = this.byId.get(id);
+        if (!sh) return false;
+        const b = shapeBounds(sh);
+        return b.x0 <= selBounds.x1 && b.x1 >= selBounds.x0 && b.y0 <= selBounds.y1 && b.y1 >= selBounds.y0;
+      };
       if (dir === 'forward') {
-        for (let k = indices.length - 1; k >= 0; k--) {
-          const i = indices[k];
-          if (i < after.length - 1 && !this.selection.has(after[i + 1])) { [after[i], after[i + 1]] = [after[i + 1], after[i]]; }
+        const lastIdx = Math.max(...before.map((id, i) => (this.selection.has(id) ? i : -1)));
+        let targetIdx = -1;
+        for (let j = lastIdx + 1; j < after.length; j++) {
+          if (!this.selection.has(after[j]) && overlapsSel(after[j])) { targetIdx = j; break; }
+        }
+        if (targetIdx < 0 && lastIdx < after.length - 1) targetIdx = lastIdx + 1;
+        if (targetIdx > lastIdx) {
+          const moved = after.filter((id) => this.selection.has(id));
+          const targetId = after[targetIdx];
+          const remaining = after.filter((id) => !this.selection.has(id));
+          const insertAt = remaining.indexOf(targetId) + 1;
+          remaining.splice(insertAt, 0, ...moved);
+          after = remaining;
         }
       } else {
-        for (const i of indices) {
-          if (i > 0 && !this.selection.has(after[i - 1])) { [after[i], after[i - 1]] = [after[i - 1], after[i]]; }
+        const firstIdx = Math.min(...before.map((id, i) => (this.selection.has(id) ? i : Infinity)));
+        let targetIdx = -1;
+        for (let j = firstIdx - 1; j >= 0; j--) {
+          if (!this.selection.has(after[j]) && overlapsSel(after[j])) { targetIdx = j; break; }
+        }
+        if (targetIdx < 0 && firstIdx > 0) targetIdx = firstIdx - 1;
+        if (targetIdx >= 0 && targetIdx < firstIdx) {
+          const moved = after.filter((id) => this.selection.has(id));
+          const targetId = after[targetIdx];
+          const remaining = after.filter((id) => !this.selection.has(id));
+          const insertAt = remaining.indexOf(targetId);
+          remaining.splice(insertAt, 0, ...moved);
+          after = remaining;
         }
       }
     }
@@ -444,23 +540,26 @@ export class Editor {
   private wireIntents(): void {
     this.intents = {
       selectAt: (_world, additive, hit) => {
-        if (!hit) { if (!additive) this.selection.clear(); this.markOverlay(); return; }
+        if (!hit) { if (!additive) this.selection.clear(); this.markOverlay(); this.notifySelection(); return; }
+        const targetId = hit.parentId && this.byId.get(hit.parentId)?.type === 'group' ? hit.parentId : hit.id;
         if (additive) {
-          if (this.selection.has(hit.id)) this.selection.delete(hit.id);
-          else this.selection.add(hit.id);
-        } else if (!this.selection.has(hit.id)) {
+          if (this.selection.has(targetId)) this.selection.delete(targetId);
+          else this.selection.add(targetId);
+        } else if (!this.selection.has(targetId)) {
           this.selection.clear();
-          this.selection.add(hit.id);
+          this.selection.add(targetId);
         }
         this.markOverlay();
+        this.notifySelection();
       },
 
-      clearSelection: () => { this.selection.clear(); this.markOverlay(); },
+      clearSelection: () => { this.selection.clear(); this.markOverlay(); this.notifySelection(); },
 
       marqueeCommit: (ids, additive) => {
         if (!additive) this.selection.clear();
         for (const id of ids) this.selection.add(id);
         this.markOverlay();
+        this.notifySelection();
       },
 
       // ---- drag: snapshot geometry at start, live-move, commit one undo step at end ----
@@ -472,6 +571,14 @@ export class Editor {
           const s = this.byId.get(id);
           if (!s) continue;
           this.dragGeom.set(id, geomOf(s));
+          // Moving a group also moves all its child shapes.
+          if (s.type === 'group') {
+            for (const child of this.shapes) {
+              if (child.parentId === s.id && !this.dragGeom.has(child.id)) {
+                this.dragGeom.set(child.id, geomOf(child));
+              }
+            }
+          }
           // Moving a frame or table also moves every non-container item whose center lies inside it.
           if (s.type === 'frame' || s.type === 'table') {
             for (const child of this.shapes) {
@@ -648,12 +755,17 @@ export class Editor {
   private insertShape(s: Shape) {
     this.shapes.push(s);
     this.byId.set(s.id, s);
+    this.refreshZIndexMap();
     this.index.insert(s.id, shapeBounds(s));
     this.markScene();
     this.emit({ kind: 'upsert', shape: cloneShape(s) });
   }
 
-  private selectOnly(id: string) { this.selection.clear(); this.selection.add(id); this.markOverlay(); }
+  private selectOnly(id: string) { this.selection.clear(); this.selection.add(id); this.markOverlay(); this.notifySelection(); }
+
+  private notifySelection() {
+    try { window.dispatchEvent(new CustomEvent('wb:selection-changed')); } catch { /* non-DOM */ }
+  }
 
   /** Construct a new shape from a creation tool + dragged-out world bounds. */
   private makeShape(type: Shape['type'], kind: string | undefined, b: Bounds): Shape {
@@ -730,8 +842,9 @@ export class Editor {
         this.selection.clear();
         for (const s of fresh) { this.insertShape(s); this.selection.add(s.id); }
         this.markOverlay();
+        this.notifySelection();
       },
-      undo: () => { for (const s of fresh) this.removeOne(s.id); this.markScene(); this.markOverlay(); },
+      undo: () => { for (const s of fresh) this.removeOne(s.id); this.markScene(); this.markOverlay(); this.notifySelection(); },
     };
     this.undo.push(cmd);
   }
@@ -740,14 +853,44 @@ export class Editor {
   duplicate(): void { this.copy(); this.paste(); }
 
   // ============================================================ grouping (feature 6)
-  /** Group the current multi-selection under a new logical `group` shape (children keep rendering). */
+  /** True if `s` is a table or its center lies inside any table on the board. */
+  isInsideTable(s: Shape): boolean {
+    if (s.type === 'table') return true;
+    const cx = s.x + s.width / 2;
+    const cy = s.y + s.height / 2;
+    return this.shapes.some(
+      (t) => t.type === 'table' && t.id !== s.id && cx >= t.x && cx <= t.x + t.width && cy >= t.y && cy <= t.y + t.height,
+    );
+  }
+
+  /** True when >= 2 selected shapes are eligible to be grouped (not inside a table). */
+  canGroup(): boolean {
+    const eligible = this.shapes.filter((s) => this.selection.has(s.id) && s.type !== 'group' && !this.isInsideTable(s));
+    return eligible.length >= 2;
+  }
+
+  /** True when at least one selected shape is a group or belongs to a group. */
+  canUngroup(): boolean {
+    return this.shapes.some(
+      (s) => this.selection.has(s.id) && (s.type === 'group' || (s.parentId != null && this.byId.get(s.parentId)?.type === 'group')),
+    );
+  }
+
+  /** Group the current multi-selection under a new logical `group` shape (excluding shapes in a table). */
   group(): void {
-    const members = this.shapes.filter((s) => this.selection.has(s.id) && s.type !== 'group');
+    const members = this.shapes.filter((s) => this.selection.has(s.id) && s.type !== 'group' && !this.isInsideTable(s));
     if (members.length < 2) return;
-    const b = this.selectionBoundsWorld();
-    if (!b) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const m of members) {
+      const sb = shapeBounds(m);
+      if (sb.x0 < x0) x0 = sb.x0;
+      if (sb.y0 < y0) y0 = sb.y0;
+      if (sb.x1 > x1) x1 = sb.x1;
+      if (sb.y1 > y1) y1 = sb.y1;
+    }
+    if (!Number.isFinite(x0)) return;
     const g: Shape = {
-      id: newId('g'), type: 'group', x: b.x0, y: b.y0, width: b.x1 - b.x0, height: b.y1 - b.y0,
+      id: newId('g'), type: 'group', x: x0, y: y0, width: x1 - x0, height: y1 - y0,
       rotation: 0, zIndex: this.shapes.length, parentId: null,
       style: defaultStyle({ fill: 'none', stroke: 'none', strokeWidth: 0 }), name: 'Group',
     };
@@ -761,7 +904,10 @@ export class Editor {
       undo: () => {
         for (const s of members) { s.parentId = prevParents.get(s.id) ?? null; this.emit({ kind: 'upsert', shape: cloneShape(s) }); }
         this.removeOne(g.id);
+        this.selection.clear();
+        for (const s of members) this.selection.add(s.id);
         this.markOverlay();
+        this.notifySelection();
       },
     };
     this.undo.push(cmd);
@@ -769,7 +915,13 @@ export class Editor {
 
   /** Ungroup: detach children of every selected group and remove the group shells. */
   ungroup(): void {
-    const groups = this.shapes.filter((s) => s.type === 'group' && this.selection.has(s.id));
+    const groupIds = new Set<string>();
+    for (const s of this.shapes) {
+      if (!this.selection.has(s.id)) continue;
+      if (s.type === 'group') groupIds.add(s.id);
+      else if (s.parentId && this.byId.get(s.parentId)?.type === 'group') groupIds.add(s.parentId);
+    }
+    const groups = this.shapes.filter((s) => s.type === 'group' && groupIds.has(s.id));
     if (groups.length === 0) return;
     const gids = new Set(groups.map((g) => g.id));
     const children = this.shapes.filter((s) => s.parentId != null && gids.has(s.parentId));
@@ -778,12 +930,20 @@ export class Editor {
       do: () => {
         for (const c of children) { c.parentId = null; this.emit({ kind: 'upsert', shape: cloneShape(c) }); }
         for (const g of groups) this.removeOne(g.id);
+        this.selection.clear();
+        for (const c of children) this.selection.add(c.id);
         this.markScene();
+        this.markOverlay();
+        this.notifySelection();
       },
       undo: () => {
         for (const g of groups) this.insertShape(g);
         for (const c of children) { c.parentId = parentById.get(c.id) ?? null; this.emit({ kind: 'upsert', shape: cloneShape(c) }); }
+        this.selection.clear();
+        for (const g of groups) this.selection.add(g.id);
         this.markScene();
+        this.markOverlay();
+        this.notifySelection();
       },
     };
     this.undo.push(cmd);
@@ -795,6 +955,74 @@ export class Editor {
       this.snapGuides = [];
       this.markOverlay();
     }
+  }
+
+  /** Sorted unique list of all tags present on shapes across the board. */
+  allBoardTags(): string[] {
+    const set = new Set<string>();
+    for (const s of this.shapes) {
+      for (const t of s.tags ?? []) set.add(t);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Add a tag to every currently selected shape (one undo step). */
+  addTagToSelection(rawTag: string): void {
+    const tag = rawTag.trim();
+    if (!tag || this.selection.size === 0) return;
+    const targets = this.shapes.filter((s) => this.selection.has(s.id) && !(s.tags ?? []).includes(tag));
+    if (targets.length === 0) return;
+    const prev = new Map(targets.map((s) => [s.id, [...(s.tags ?? [])]] as const));
+    this.undo.push({
+      do: () => {
+        for (const s of targets) {
+          s.tags = [...(prev.get(s.id) ?? []), tag];
+          this.emit({ kind: 'upsert', shape: cloneShape(s) });
+        }
+        this.markScene();
+      },
+      undo: () => {
+        for (const s of targets) {
+          s.tags = [...(prev.get(s.id) ?? [])];
+          this.emit({ kind: 'upsert', shape: cloneShape(s) });
+        }
+        this.markScene();
+      },
+    });
+  }
+
+  /** Remove a tag from every currently selected shape (one undo step). */
+  removeTagFromSelection(tag: string): void {
+    if (!tag || this.selection.size === 0) return;
+    const targets = this.shapes.filter((s) => this.selection.has(s.id) && (s.tags ?? []).includes(tag));
+    if (targets.length === 0) return;
+    const prev = new Map(targets.map((s) => [s.id, [...(s.tags ?? [])]] as const));
+    this.undo.push({
+      do: () => {
+        for (const s of targets) {
+          s.tags = (prev.get(s.id) ?? []).filter((t) => t !== tag);
+          this.emit({ kind: 'upsert', shape: cloneShape(s) });
+        }
+        this.markScene();
+      },
+      undo: () => {
+        for (const s of targets) {
+          s.tags = [...(prev.get(s.id) ?? [])];
+          this.emit({ kind: 'upsert', shape: cloneShape(s) });
+        }
+        this.markScene();
+      },
+    });
+  }
+
+  /** Select every shape on the board that carries `tag`. */
+  selectByTag(tag: string): void {
+    this.selection.clear();
+    for (const s of this.shapes) {
+      if ((s.tags ?? []).includes(tag)) this.selection.add(s.id);
+    }
+    this.markOverlay();
+    this.notifySelection();
   }
 
   /**

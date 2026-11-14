@@ -1,5 +1,5 @@
 import {
-  shapeBounds, portPoint,
+  shapeBounds, portPoint, tableGrid,
   type Shape, type Style, type Bounds, type Port, type ConnectorEnd,
 } from '@wb/shared';
 import { drawLibraryShapeCanvas } from './libraryCanvas';
@@ -196,19 +196,19 @@ function drawImage(ctx: CanvasRenderingContext2D, s: Shape, deps: DrawDeps) {
 function drawTable(ctx: CanvasRenderingContext2D, s: Shape) {
   const st = s.style;
   ctx.fillStyle = st.fill || '#ffffff'; ctx.fillRect(s.x, s.y, s.width, s.height);
-  const rows = s.cells?.length || 1;
-  const cols = s.cells?.[0]?.length || 1;
-  const cw = s.width / cols, rh = s.height / rows;
+  const { rows, cols, xs, ys } = tableGrid(s);
   ctx.strokeStyle = st.stroke && st.stroke !== 'none' ? st.stroke : '#c1c7d0';
   ctx.lineWidth = st.strokeWidth > 0 ? st.strokeWidth : 1;
   ctx.beginPath();
-  for (let c = 0; c <= cols; c++) { ctx.moveTo(s.x + c * cw, s.y); ctx.lineTo(s.x + c * cw, s.y + s.height); }
-  for (let r = 0; r <= rows; r++) { ctx.moveTo(s.x, s.y + r * rh); ctx.lineTo(s.x + s.width, s.y + r * rh); }
+  for (let c = 0; c <= cols; c++) { ctx.moveTo(xs[c], s.y); ctx.lineTo(xs[c], s.y + s.height); }
+  for (let r = 0; r <= rows; r++) { ctx.moveTo(s.x, ys[r]); ctx.lineTo(s.x + s.width, ys[r]); }
   ctx.stroke();
   ctx.fillStyle = st.textColor; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   ctx.font = fontOf(st);
   if (s.cells) for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const txt = s.cells[r]?.[c]; if (txt) ctx.fillText(txt, s.x + c * cw + 4, s.y + r * rh + rh / 2, cw - 8);
+    const cw = xs[c + 1] - xs[c];
+    const rh = ys[r + 1] - ys[r];
+    const txt = s.cells[r]?.[c]; if (txt) ctx.fillText(txt, xs[c] + 4, ys[r] + rh / 2, Math.max(4, cw - 8));
   }
 }
 

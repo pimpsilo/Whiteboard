@@ -1,7 +1,7 @@
-import { PORTS, portPoint, worldToScreen, type Point, type Bounds, type Port, type Shape } from '@wb/shared';
+import { PORTS, portPoint, tableGrid, worldToScreen, type Point, type Bounds, type Port, type Shape } from '@wb/shared';
 import type { Editor, HandleId, Tool } from './Editor.js';
 
-export type Mode = 'idle' | 'drawing' | 'panning' | 'marquee' | 'dragging' | 'resizing' | 'connecting' | 'copystyle';
+export type Mode = 'idle' | 'drawing' | 'panning' | 'marquee' | 'dragging' | 'resizing' | 'resizingTable' | 'connecting' | 'copystyle';
 
 /** Screen-space pick tolerances (constant on-screen; world math divides by zoom where needed). */
 const HANDLE_HIT_PX = 10;
@@ -30,6 +30,7 @@ export class PointerStateMachine {
   private startScreen: { x: number; y: number } | null = null;
   private last: { x: number; y: number } | null = null; // last screen point (panning delta)
   private activeHandle: HandleId | null = null;
+  private tableDivider: { shapeId: string; axis: 'col' | 'row'; index: number; prevFracs: number[] } | null = null;
   private connectFrom: { shapeId?: string; port?: Port; world: Point } | null = null;
   private additive = false;
 
@@ -83,10 +84,11 @@ export class PointerStateMachine {
     this.editor.markOverlay();
     let cell: { row: number; col: number } | undefined;
     if (hit.type === 'table') {
-      const rows = hit.cells?.length || 3;
-      const cols = hit.cells?.[0]?.length || 3;
-      const col = Math.max(0, Math.min(cols - 1, Math.floor(((world.x - hit.x) / Math.max(1, hit.width)) * cols)));
-      const row = Math.max(0, Math.min(rows - 1, Math.floor(((world.y - hit.y) / Math.max(1, hit.height)) * rows)));
+      const { rows, cols, xs, ys } = tableGrid(hit);
+      let col = cols - 1;
+      for (let c = 0; c < cols; c++) { if (world.x <= xs[c + 1]) { col = c; break; } }
+      let row = rows - 1;
+      for (let r = 0; r < rows; r++) { if (world.y <= ys[r + 1]) { row = r; break; } }
       cell = { row, col };
     }
     try { window.dispatchEvent(new CustomEvent('wb:begin-text-edit', { detail: { id: hit.id, cell } })); } catch { /* non-DOM */ }
@@ -167,12 +169,19 @@ export class PointerStateMachine {
       return;
     }
 
-    // Select tool: handle > shape > empty(marquee).
+    // Select tool: handle > table divider > shape > empty(marquee).
     const handle = this.hitHandle(sp.x, sp.y);
     if (handle && this.editor.selection.size > 0) {
       this.activeHandle = handle;
       this.mode = 'resizing';
       this.editor.intents.resizeStart?.(handle, world);
+      return;
+    }
+
+    const div = this.hitTableDivider(world);
+    if (div) {
+      this.tableDivider = div;
+      this.mode = 'resizingTable';
       return;
     }
 
@@ -201,6 +210,8 @@ export class PointerStateMachine {
       if (this.mode === 'idle') {
         const w = this.editor.toWorld(sp.x, sp.y);
         this.editor.setHover(this.editor.hitTest(w)?.id ?? null);
+        const div = this.hitTableDivider(w);
+        this.stage.style.cursor = div ? (div.axis === 'col' ? 'col-resize' : 'row-resize') : '';
       }
     }
 
@@ -232,6 +243,13 @@ export class PointerStateMachine {
       case 'resizing': {
         if (this.activeHandle) {
           this.editor.intents.resizeMove?.(this.activeHandle, world, e.shiftKey);
+          this.editor.markScene(); this.editor.markOverlay();
+        }
+        break;
+      }
+      case 'resizingTable': {
+        if (this.tableDivider) {
+          this.applyTableDividerDrag(world);
           this.editor.markScene(); this.editor.markOverlay();
         }
         break;
@@ -272,8 +290,8 @@ export class PointerStateMachine {
           let b = this.norm(this.start, world);
           // click (no drag) => default-sized shape at the point
           if (b.x1 - b.x0 < 2 && b.y1 - b.y0 < 2) {
-            const dw = create.type === 'table' ? 420 : create.type === 'frame' ? 360 : 120;
-            const dh = create.type === 'table' ? 240 : create.type === 'frame' ? 240 : 80;
+            const dw = create.type === 'table' ? 420 : create.type === 'frame' ? 360 : create.type === 'sticky' ? 140 : 120;
+            const dh = create.type === 'table' ? 240 : create.type === 'frame' ? 240 : create.type === 'sticky' ? 140 : 80;
             b = { x0: this.start.x, y0: this.start.y, x1: this.start.x + dw, y1: this.start.y + dh };
           }
           this.editor.intents.createShape?.(create.type, create.kind, b);
@@ -286,6 +304,33 @@ export class PointerStateMachine {
       }
       case 'resizing': {
         if (this.activeHandle) this.editor.intents.resizeEnd?.(this.activeHandle);
+        break;
+      }
+      case 'resizingTable': {
+        if (this.tableDivider) {
+          const td = this.tableDivider;
+          const s = this.editor.getShape(td.shapeId);
+          if (s) {
+            const nextFracs = [...(td.axis === 'col' ? (s.colWidths ?? td.prevFracs) : (s.rowHeights ?? td.prevFracs))];
+            const prevFracs = [...td.prevFracs];
+            const changed = nextFracs.some((v, idx) => Math.abs(v - prevFracs[idx]) > 1e-4);
+            if (changed) {
+              const ed = this.editor;
+              ed.undo.push({
+                do() {
+                  if (td.axis === 'col') s.colWidths = [...nextFracs]; else s.rowHeights = [...nextFracs];
+                  ed.updateShape({ ...s, colWidths: s.colWidths, rowHeights: s.rowHeights });
+                },
+                undo() {
+                  if (td.axis === 'col') s.colWidths = [...prevFracs]; else s.rowHeights = [...prevFracs];
+                  ed.updateShape({ ...s, colWidths: s.colWidths, rowHeights: s.rowHeights });
+                },
+              });
+            }
+          }
+        }
+        this.tableDivider = null;
+        this.stage.style.cursor = '';
         break;
       }
       case 'connecting': {
@@ -323,5 +368,57 @@ export class PointerStateMachine {
     const centerX = (a.sx + b.sx) / 2, centerY = (a.sy + b.sy) / 2;
     const nextZoom = this.pinchStartZoom * (dist / this.pinchStartDist);
     this.editor.zoomAroundScreen(centerX, centerY, nextZoom); // same shared zoomAround path
+  }
+
+  private hitTableDivider(world: Point): { shapeId: string; axis: 'col' | 'row'; index: number; prevFracs: number[] } | null {
+    const tol = 6 / Math.max(0.1, this.editor.viewport.zoom);
+    for (const id of this.editor.selection) {
+      const s = this.editor.getShape(id);
+      if (!s || s.type !== 'table') continue;
+      if (world.x < s.x || world.x > s.x + s.width || world.y < s.y || world.y > s.y + s.height) continue;
+      const { cols, rows, colFracs, rowFracs, xs, ys } = tableGrid(s);
+      for (let c = 1; c < cols; c++) {
+        if (Math.abs(world.x - xs[c]) <= tol) {
+          return { shapeId: s.id, axis: 'col', index: c, prevFracs: [...colFracs] };
+        }
+      }
+      for (let r = 1; r < rows; r++) {
+        if (Math.abs(world.y - ys[r]) <= tol) {
+          return { shapeId: s.id, axis: 'row', index: r, prevFracs: [...rowFracs] };
+        }
+      }
+    }
+    return null;
+  }
+
+  private applyTableDividerDrag(world: Point) {
+    const td = this.tableDivider;
+    if (!td) return;
+    const s = this.editor.getShape(td.shapeId);
+    if (!s || s.type !== 'table') return;
+    const { colFracs, rowFracs, xs, ys } = tableGrid(s);
+    if (td.axis === 'col') {
+      const fracs = [...colFracs];
+      const i = td.index;
+      const leftEdge = xs[i - 1];
+      const rightEdge = xs[i + 1];
+      const minW = Math.min(24, (rightEdge - leftEdge) * 0.25);
+      const clampedX = Math.max(leftEdge + minW, Math.min(rightEdge - minW, world.x));
+      const pairTotal = fracs[i - 1] + fracs[i];
+      fracs[i - 1] = ((clampedX - leftEdge) / Math.max(1, s.width));
+      fracs[i] = pairTotal - fracs[i - 1];
+      s.colWidths = fracs;
+    } else {
+      const fracs = [...rowFracs];
+      const i = td.index;
+      const topEdge = ys[i - 1];
+      const bottomEdge = ys[i + 1];
+      const minH = Math.min(20, (bottomEdge - topEdge) * 0.25);
+      const clampedY = Math.max(topEdge + minH, Math.min(bottomEdge - minH, world.y));
+      const pairTotal = fracs[i - 1] + fracs[i];
+      fracs[i - 1] = ((clampedY - topEdge) / Math.max(1, s.height));
+      fracs[i] = pairTotal - fracs[i - 1];
+      s.rowHeights = fracs;
+    }
   }
 }

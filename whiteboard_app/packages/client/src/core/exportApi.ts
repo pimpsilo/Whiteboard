@@ -136,8 +136,8 @@ export async function importWbxIntoEditor(
   });
 
   if (options.replace ?? true) {
-    // Point imported board's assets at the current board id (assets were re-hosted there).
-    editor.loadBoard({ ...result.board, id: targetBoardId });
+    // Point imported board's assets at the current board id and broadcast replacement to all peers.
+    editor.replaceBoard({ ...result.board, id: targetBoardId });
   }
   return result;
 }

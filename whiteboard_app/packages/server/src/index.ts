@@ -29,6 +29,13 @@ const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB (mirrors assets.ts store-lay
  * All local; CORS limited to same-origin / on-host client.
  */
 const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  const origin = req.headers.origin;
+  if (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
   const m = /^\/assets\/([^/]+)\/([^/]+)$/.exec(req.url ?? '');
   if (!m) { res.writeHead(404).end('not found'); return; }
   const [, boardId, assetId] = m;
@@ -88,7 +95,7 @@ wss.on('connection', (ws, req) => {
     let m: ClientMsg;
     try { m = JSON.parse(String(buf)); } catch { return; }
     if (m.t === 'join') {
-      const userId = crypto.randomUUID();
+      const userId = m.user.userId || crypto.randomUUID();
       metaByWs.set(ws, { boardId: m.boardId, userId, principal });
       (rooms.get(m.boardId) ?? rooms.set(m.boardId, new Set()).get(m.boardId)!).add(ws);
       // B8a: per-board ACL roles. An UNCLAIMED board (0 ACL rows) has no owner yet — the first
@@ -96,6 +103,7 @@ wss.on('connection', (ws, req) => {
       // already has ACL rows is left as-is on join: joining alone no longer grants a role: an
       // owner must explicitly grant() a role to a new principal.
       const seed = m.boardId === 'demo' ? seedBoard() : undefined;
+      store.setOwnerIfUnset(m.boardId, userId, m.user.name);
       const snap = store.snapshot(m.boardId, seed);
       if (store.isUnclaimed(m.boardId)) store.grant(m.boardId, principal, 'owner');
       ws.send(JSON.stringify({ t: 'snapshot', ...snap } satisfies ServerMsg));
@@ -103,6 +111,10 @@ wss.on('connection', (ws, req) => {
     }
     const info = metaByWs.get(ws); if (!info) return;
     if (m.t === 'op') {
+      if (m.op.kind === 'replace') {
+        const ownerId = store.getOwnerId(info.boardId);
+        if (ownerId && info.userId !== ownerId) return; // Only Board Owner may import/replace board
+      }
       // Authorize the mutation (room membership + per-board ACL) before applying. applyOps persists
       // every op (primary + any server-side cascade deletes — Decision #1) BEFORE we broadcast. We
       // relay each applied op with its server-assigned rev so live peers converge on the cascade too;

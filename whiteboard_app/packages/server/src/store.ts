@@ -79,7 +79,7 @@ export class BoardStore {
   private shapes = new Map<string, Map<string, Shape>>();
   private order = new Map<string, string[]>();
   private timers = new Map<string, TimerState>();
-  private meta = new Map<string, { name: string; classification: string | null }>();
+  private meta = new Map<string, { name: string; background?: string; ownerId?: string | null; ownerName?: string | null; classification: string | null }>();
   private snapTimer = new Map<string, NodeJS.Timeout>();
   /** Per-board, per-target (shapeId / __timer__ / __order__) last-applied rev — for stale-rev drop. */
   private shapeRevs = new Map<string, Map<string, number>>();
@@ -91,24 +91,45 @@ export class BoardStore {
     if (this.shapes.has(boardId)) return;
     const map = new Map<string, Shape>(); const ord: string[] = [];
     let rev = 0; let timer: TimerState = { durationMs: 300000, endsAt: null, state: 'idle', remainingMs: 300000 };
-    let meta = { name: 'Board', classification: null as string | null };
+    let meta: { name: string; background?: string; ownerId?: string | null; ownerName?: string | null; classification: string | null } = {
+      name: 'Board',
+      background: 'plain',
+      ownerId: null,
+      ownerName: null,
+      classification: null,
+    };
 
     const loaded = this.db.load(boardId);
     if (loaded?.snapshot) {
       const snap = loaded.snapshot as Board;
-      meta = { name: snap.name ?? 'Board', classification: snap.classification ?? null };
+      meta = {
+        name: snap.name ?? 'Board',
+        background: snap.background ?? 'plain',
+        ownerId: snap.ownerId ?? null,
+        ownerName: snap.ownerName ?? null,
+        classification: snap.classification ?? null,
+      };
       timer = snap.timer ?? timer;
       for (const s of snap.shapes ?? []) { map.set(s.id, s); ord.push(s.id); }
       rev = loaded.rev;
     } else if (seed) {
-      meta = { name: seed.name, classification: seed.classification ?? null };
+      meta = {
+        name: seed.name,
+        background: seed.background ?? 'plain',
+        ownerId: seed.ownerId ?? null,
+        ownerName: seed.ownerName ?? null,
+        classification: seed.classification ?? null,
+      };
       timer = seed.timer ?? timer;
       for (const s of seed.shapes) { map.set(s.id, s); ord.push(s.id); }
     }
     // Replay any ops newer than the snapshot (crash recovery). The op-log already contains the
     // cascade-delete ops that were generated when a bound shape was originally deleted, so we
     // replay each stored op verbatim — no cascade is re-derived here (that would double-delete).
-    for (const { op, rev: r } of this.db.opsSince(boardId, rev)) { this.applyToState(map, ord, (t)=>timer=t, (n)=>{ meta.name = n; }, op); rev = r; }
+    for (const { op, rev: r } of this.db.opsSince(boardId, rev)) {
+      this.applyToState(map, ord, (t) => (timer = t), (n) => { meta.name = n; }, (bg) => { meta.background = bg; }, op);
+      rev = r;
+    }
 
     this.shapes.set(boardId, map); this.order.set(boardId, ord);
     this.revs.set(boardId, rev); this.timers.set(boardId, timer); this.meta.set(boardId, meta);
@@ -116,7 +137,14 @@ export class BoardStore {
     if (!loaded && seed) this.scheduleSnapshot(boardId); // persist seed
   }
 
-  private applyToState(map: Map<string, Shape>, ord: string[], setTimer: (t: TimerState)=>void, setName: (n: string)=>void, op: DocOp) {
+  private applyToState(
+    map: Map<string, Shape>,
+    ord: string[],
+    setTimer: (t: TimerState) => void,
+    setName: (n: string) => void,
+    setBg: (bg: string) => void,
+    op: DocOp,
+  ) {
     if (op.kind === 'upsert') { if (!map.has(op.shape.id)) ord.push(op.shape.id); map.set(op.shape.id, op.shape); }
     else if (op.kind === 'delete') { map.delete(op.id); const i = ord.indexOf(op.id); if (i>=0) ord.splice(i,1); }
     else if (op.kind === 'reorder') {
@@ -133,6 +161,17 @@ export class BoardStore {
     }
     else if (op.kind === 'timer') { setTimer(op.timer); }
     else if (op.kind === 'rename') { const clean = op.name.trim(); if (clean) setName(clean); }
+    else if (op.kind === 'background') { setBg(op.background); }
+    else if (op.kind === 'replace') {
+      map.clear();
+      ord.length = 0;
+      for (const s of op.shapes) {
+        map.set(s.id, s);
+        ord.push(s.id);
+      }
+      if (op.name?.trim()) setName(op.name.trim());
+      if (op.background) setBg(op.background);
+    }
   }
 
   /**
@@ -232,10 +271,37 @@ export class BoardStore {
     this.db.revokeRole(boardId, principal);
   }
 
-  snapshot(boardId: string, seed?: Board): { name: string; shapes: Shape[]; timer: TimerState; rev: number; viewport?: Viewport } {
+  getOwnerId(boardId: string): string | null {
+    this.ensure(boardId);
+    return this.meta.get(boardId)?.ownerId ?? null;
+  }
+
+  setOwnerIfUnset(boardId: string, ownerId: string, ownerName?: string) {
+    this.ensure(boardId);
+    const m = this.meta.get(boardId)!;
+    if (!m.ownerId) {
+      m.ownerId = ownerId;
+      m.ownerName = ownerName || null;
+      this.scheduleSnapshot(boardId);
+    } else if (m.ownerId === ownerId && ownerName && m.ownerName !== ownerName) {
+      m.ownerName = ownerName;
+      this.scheduleSnapshot(boardId);
+    }
+  }
+
+  snapshot(boardId: string, seed?: Board): { name: string; background?: string; ownerId?: string | null; ownerName?: string | null; shapes: Shape[]; timer: TimerState; rev: number; viewport?: Viewport } {
     this.ensure(boardId, seed);
     const map = this.shapes.get(boardId)!; const ord = this.order.get(boardId)!;
-    return { name: this.meta.get(boardId)?.name ?? boardId, shapes: ord.map(id => map.get(id)!).filter(Boolean), timer: this.timers.get(boardId)!, rev: this.revs.get(boardId)! };
+    const m = this.meta.get(boardId);
+    return {
+      name: m?.name ?? boardId,
+      background: m?.background ?? 'plain',
+      ownerId: m?.ownerId ?? null,
+      ownerName: m?.ownerName ?? null,
+      shapes: ord.map(id => map.get(id)!).filter(Boolean),
+      timer: this.timers.get(boardId)!,
+      rev: this.revs.get(boardId)!,
+    };
   }
 
   private opTargetId(op: DocOp): string {
@@ -243,6 +309,8 @@ export class BoardStore {
     if (op.kind === 'delete') return op.id;
     if (op.kind === 'timer') return '__timer__';
     if (op.kind === 'rename') return '__meta__';
+    if (op.kind === 'background') return '__bg__';
+    if (op.kind === 'replace') return '__board__';
     return '__order__';
   }
 
@@ -265,6 +333,8 @@ export class BoardStore {
     if (op.kind === 'delete') return `delete:${op.id}`;
     if (op.kind === 'timer') return `timer:${op.timer.state}`;
     if (op.kind === 'rename') return `rename:${op.name}`;
+    if (op.kind === 'background') return `background:${op.background}`;
+    if (op.kind === 'replace') return `replace:${op.shapes.length}`;
     return `reorder:${op.order.length}`;
   }
 
@@ -311,6 +381,7 @@ export class BoardStore {
         this.order.get(boardId)!,
         (t) => this.timers.set(boardId, t),
         (n) => { const m = this.meta.get(boardId); if (m) m.name = n; },
+        (bg) => { const m = this.meta.get(boardId); if (m) m.background = bg; },
         o,
       );
       this.db.appendOp(boardId, o, rev);   // durable BEFORE broadcast
@@ -397,8 +468,16 @@ export class BoardStore {
     const handle = setTimeout(() => {
       this.snapTimer.delete(boardId);
       const map = this.shapes.get(boardId)!; const ord = this.order.get(boardId)!; const m = this.meta.get(boardId)!;
-      const board: Board = { id: boardId, name: m.name, classification: m.classification,
-        shapes: ord.map(id => map.get(id)!).filter(Boolean), timer: this.timers.get(boardId)! };
+      const board: Board = {
+        id: boardId,
+        name: m.name,
+        background: m.background,
+        ownerId: m.ownerId ?? null,
+        ownerName: m.ownerName ?? null,
+        classification: m.classification,
+        shapes: ord.map(id => map.get(id)!).filter(Boolean),
+        timer: this.timers.get(boardId)!,
+      };
       this.db.writeSnapshot(boardId, board, this.revs.get(boardId)!);
     }, SNAPSHOT_EVERY_MS);
     // Don't keep the event loop (or a test process) alive solely for a pending compaction.

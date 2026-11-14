@@ -69,3 +69,33 @@ export function portPoint(s: Shape, port: Port): Point {
 
 /** All ports in a stable order — handy for rendering snap handles. */
 export const PORTS: readonly Port[] = ['N', 'E', 'S', 'W', 'C'];
+
+function normalizeFractions(raw: number[] | undefined, count: number): number[] {
+  if (!raw || raw.length !== count) return Array(count).fill(1 / count);
+  const sum = raw.reduce((a, b) => a + (b > 0 ? b : 0), 0);
+  if (sum <= 0) return Array(count).fill(1 / count);
+  return raw.map((v) => (v > 0 ? v / sum : 1 / count));
+}
+
+/**
+ * Compute world-space grid line positions and normalized fractions for a table shape.
+ * `xs` has length `cols + 1` (from `s.x` to `s.x + s.width`), `ys` has length `rows + 1`.
+ */
+export function tableGrid(s: Shape): {
+  rows: number;
+  cols: number;
+  colFracs: number[];
+  rowFracs: number[];
+  xs: number[];
+  ys: number[];
+} {
+  const rows = s.cells?.length || 1;
+  const cols = s.cells?.[0]?.length || 1;
+  const colFracs = normalizeFractions(s.colWidths, cols);
+  const rowFracs = normalizeFractions(s.rowHeights, rows);
+  const xs = [s.x];
+  for (let c = 0; c < cols; c++) xs.push(xs[c] + colFracs[c] * s.width);
+  const ys = [s.y];
+  for (let r = 0; r < rows; r++) ys.push(ys[r] + rowFracs[r] * s.height);
+  return { rows, cols, colFracs, rowFracs, xs, ys };
+}

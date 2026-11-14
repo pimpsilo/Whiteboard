@@ -4,8 +4,10 @@
  * The server base is derived from the WS URL so we only ever talk to the on-host server.
  */
 function httpBase(): string {
-  const ws = (import.meta.env.VITE_WB_WS_URL as string) || 'ws://localhost:8080';
-  return ws.replace(/^ws/, 'http');
+  const ws = import.meta.env.VITE_WB_WS_URL as string | undefined;
+  if (ws) return ws.replace(/^ws/, 'http');
+  if (typeof window !== 'undefined' && window.location) return '';
+  return 'http://localhost:8080';
 }
 const genAssetId = () => 'asset_' + (crypto.randomUUID?.() ?? Math.random().toString(36).slice(2));
 

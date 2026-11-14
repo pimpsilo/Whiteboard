@@ -10,7 +10,7 @@ import {
  * current scope — whole board, selection, or a selected frame (auto-detected from selection) — plus
  * a .wbx import file-picker. All actions are LOCAL / on-host (no third-party upload).
  */
-export function ExportMenu({ editor }: { editor: React.MutableRefObject<Editor | null> }) {
+export function ExportMenu({ editor, isOwner = false }: { editor: React.MutableRefObject<Editor | null>; isOwner?: boolean }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -69,8 +69,14 @@ export function ExportMenu({ editor }: { editor: React.MutableRefObject<Editor |
             Export .wbx (portable)
           </button>
           <div style={{ borderTop: '1px solid #ebecf0', margin: '6px 0' }} />
-          <button type="button" style={btn} onClick={() => fileRef.current?.click()}>
-            Import .wbx…
+          <button
+            type="button"
+            disabled={!isOwner}
+            title={isOwner ? 'Import a .wbx file and sync to all users' : 'Only the Board Owner can import .wbx files'}
+            style={{ ...btn, color: isOwner ? '#172b4d' : '#a5adba', cursor: isOwner ? 'pointer' : 'not-allowed' }}
+            onClick={() => { if (isOwner) fileRef.current?.click(); }}
+          >
+            {isOwner ? 'Import .wbx…' : 'Import .wbx (Owner only)'}
           </button>
           <input
             ref={fileRef}

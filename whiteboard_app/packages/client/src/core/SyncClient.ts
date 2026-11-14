@@ -38,7 +38,7 @@ export class SyncClient {
   private pending = new Map<string, DocOp>();
   private rev = 0;
   private boardId?: string;
-  private user?: { name: string; color: string };
+  private user?: { name: string; color: string; userId?: string };
   private backoffMs = 500;
   private readonly maxBackoffMs = 15000;
   private closed = false;
@@ -46,7 +46,7 @@ export class SyncClient {
   constructor(private url = defaultWsUrl(),
               private onServer: (m: ServerMsg) => void = () => {}) {}
 
-  connect(boardId: string, user: { name: string; color: string }) {
+  connect(boardId: string, user: { name: string; color: string; userId?: string }) {
     this.boardId = boardId; this.user = user; this.closed = false;
     this.ws = new WebSocket(this.url);
     this.ws.onopen = () => {

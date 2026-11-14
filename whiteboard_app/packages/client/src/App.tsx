@@ -13,6 +13,7 @@ import { PresenceBar } from './ui/PresenceBar.js';
 import { ExportMenu } from './ui/ExportMenu.js';
 import { A11yMirror } from './ui/A11yMirror.js';
 import { ShortcutsModal } from './ui/ShortcutsModal.js';
+import { ContextMenu, type ContextMenuState } from './ui/ContextMenu.js';
 
 /**
  * Top-level shell (FW-1). Mounts the canvas layers and performs the INTEGRATION wiring that makes
@@ -73,6 +74,7 @@ export function App() {
   const editorRef = useRef<Editor | null>(null);
   const syncRef = useRef<SyncClient | null>(null);
   const presenceRef = useRef<PresenceManager | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(null);
   const [boardId] = useState(resolveBoardId);
@@ -86,9 +88,13 @@ export function App() {
   const [colorInput, setColorInput] = useState(selfState.color);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [background, setBackground] = useState('plain');
+  const [ownerId, setOwnerId] = useState<string | null>(null);
+  const [ownerName, setOwnerName] = useState<string | null>(null);
 
   useEffect(() => {
-    document.title = `${boardName} — Whiteboard`;
+    document.title = `${boardName} — Value Stream Colab`;
   }, [boardName]);
 
   useEffect(() => {
@@ -99,8 +105,23 @@ export function App() {
         setDraftBoardName(next);
       }
     };
+    const onBg = (ev: Event) => {
+      const next = (ev as CustomEvent<{ background?: string }>).detail?.background;
+      if (next) setBackground(next);
+    };
+    const onOwner = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ownerId?: string | null; ownerName?: string | null }>).detail;
+      setOwnerId(detail?.ownerId ?? null);
+      setOwnerName(detail?.ownerName ?? null);
+    };
     window.addEventListener('wb:board-renamed', onRenamed);
-    return () => window.removeEventListener('wb:board-renamed', onRenamed);
+    window.addEventListener('wb:board-background', onBg);
+    window.addEventListener('wb:board-owner', onOwner);
+    return () => {
+      window.removeEventListener('wb:board-renamed', onRenamed);
+      window.removeEventListener('wb:board-background', onBg);
+      window.removeEventListener('wb:board-owner', onOwner);
+    };
   }, []);
 
   // ─────────────────────────── FW-1: construct + connect sync + load board ───────────────────────────
@@ -130,6 +151,9 @@ export function App() {
           const board: Board = {
             id: boardId,
             name: m.name || boardId,
+            background: m.background || 'plain',
+            ownerId: m.ownerId ?? null,
+            ownerName: m.ownerName ?? null,
             shapes: m.shapes,
             viewport: m.viewport,
             timer: m.timer,
@@ -181,7 +205,7 @@ export function App() {
     };
     window.addEventListener('wb:docop', onDocOp as EventListener);
 
-    sync.connect(boardId, { name: self.name, color: self.color });
+    sync.connect(boardId, { name: self.name, color: self.color, userId: self.userId });
 
     return () => {
       window.removeEventListener('wb:docop', onDocOp as EventListener);
@@ -243,6 +267,10 @@ export function App() {
       }
       if (e.key === 'Escape') {
         setShowShortcuts(false);
+        if (ed.selection.size > 0) {
+          ed.intents.clearSelection?.();
+        }
+        return;
       }
       // Arrow-key nudge (feature 2). Shift = 10px, else 1px, in world units.
       if (k === 'enter' && !mod && ed.selection.size === 1) {
@@ -308,11 +336,13 @@ export function App() {
     };
 
     const pickFile = () => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = 'image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp';
-      input.onchange = () => { const f = input.files?.[0]; if (f) void addImageShape(f); };
-      input.click();
+      imageInputRef.current?.click();
+    };
+    const onImageInput = (e: Event) => {
+      const input = e.target as HTMLInputElement;
+      const f = input.files?.[0];
+      input.value = '';
+      if (f) void addImageShape(f).catch((err) => console.error('Image import failed:', err));
     };
     const onPaste = (e: ClipboardEvent) => {
       const item = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'));
@@ -325,12 +355,15 @@ export function App() {
       if (f) { e.preventDefault(); void addImageShape(f); }
     };
 
+    const imgInput = imageInputRef.current;
+    imgInput?.addEventListener('change', onImageInput);
     window.addEventListener('wb:pick-image', pickFile as EventListener);
     window.addEventListener('paste', onPaste as EventListener);
     const stage = stageRef.current;
     stage?.addEventListener('dragover', onDragOver);
     stage?.addEventListener('drop', onDrop);
     return () => {
+      imgInput?.removeEventListener('change', onImageInput);
       window.removeEventListener('wb:pick-image', pickFile as EventListener);
       window.removeEventListener('paste', onPaste as EventListener);
       stage?.removeEventListener('dragover', onDragOver);
@@ -361,7 +394,7 @@ export function App() {
   return (
     <div style={{ position: 'fixed', inset: 0, display: 'flex', flexDirection: 'column' }}>
       <header style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '8px 12px', borderBottom: '1px solid #dfe1e6', background: '#fff' }}>
-        <strong>Whiteboard</strong>
+        <strong style={{ fontFamily: 'Inter, system-ui, sans-serif', fontWeight: 700 }}>Value Stream Colab</strong>
         <input
           type="text"
           aria-label="Document name"
@@ -394,6 +427,30 @@ export function App() {
           {boardId} · copy link
         </button>
         <TimerBar editor={editorRef} />
+        <select
+          aria-label="Notebook background"
+          title="Select Moleskine notebook background"
+          value={background === 'ruled' || background === 'dotted' || background === 'graph' ? background : 'plain'}
+          onChange={(e) => {
+            const next = e.target.value;
+            setBackground(next);
+            editorRef.current?.setBackground(next);
+          }}
+          style={{
+            fontSize: 12,
+            padding: '4px 8px',
+            borderRadius: 6,
+            border: '1px solid #c1c7d0',
+            background: '#fff',
+            color: '#42526e',
+            cursor: 'pointer',
+          }}
+        >
+          <option value="plain">Plain</option>
+          <option value="ruled">Ruled</option>
+          <option value="dotted">Dotted</option>
+          <option value="graph">Graph</option>
+        </select>
         <button
           type="button"
           aria-pressed={snapEnabled}
@@ -435,6 +492,26 @@ export function App() {
           ? Shortcuts
         </button>
         <div style={{ flex: 1 }} />
+        {ownerId && (
+          <span
+            title={
+              ownerId === selfState.userId
+                ? 'You are the Board Owner (you can import .wbx files)'
+                : `Board Owner: ${ownerName || ownerId}`
+            }
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              padding: '3px 8px',
+              borderRadius: 999,
+              background: ownerId === selfState.userId ? '#e3fcef' : '#f4f5f7',
+              color: ownerId === selfState.userId ? '#006644' : '#42526e',
+              border: '1px solid ' + (ownerId === selfState.userId ? '#abf5d1' : '#dfe1e6'),
+            }}
+          >
+            {ownerId === selfState.userId ? 'Board Owner (You)' : `Owner: ${ownerName || 'First joiner'}`}
+          </span>
+        )}
         <button
           type="button"
           title="Change your display name"
@@ -455,12 +532,34 @@ export function App() {
           <span style={{ width: 8, height: 8, borderRadius: '50%', background: selfState.color }} />
           {selfState.name}
         </button>
-        <ExportMenu editor={editorRef} />
+        <ExportMenu editor={editorRef} isOwner={ownerId === selfState.userId} />
         <PresenceBar editor={editorRef} />
       </header>
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <Toolbar editor={editorRef} onBeginTextEdit={beginTextEdit} />
-        <div ref={stageRef} style={{ position: 'relative', flex: 1, overflow: 'hidden' }}>
+        <div
+          ref={stageRef}
+          onContextMenu={(e) => {
+            const ed = editorRef.current;
+            const stage = stageRef.current;
+            if (!ed || !stage) return;
+            const target = e.target as Node | null;
+            if (target !== stage && target !== ed.renderer.scene && target !== ed.renderer.overlay) return;
+            e.preventDefault();
+            const r = stage.getBoundingClientRect();
+            const world = ed.toWorld(e.clientX - r.left, e.clientY - r.top);
+            const hit = ed.hitTest(world);
+            if (hit && !ed.selection.has(hit.id)) {
+              ed.intents.selectAt?.(world, false, hit);
+            }
+            if (ed.selection.size > 0) {
+              setContextMenu({ x: e.clientX, y: e.clientY });
+            } else {
+              setContextMenu(null);
+            }
+          }}
+          style={{ position: 'relative', flex: 1, overflow: 'hidden' }}
+        >
           {/* Editor injects <canvas> scene + overlay layers here */}
           <StylePanel editor={editorRef} />
           <InlineTextEditor
@@ -560,6 +659,14 @@ export function App() {
         </div>
       )}
       <ShortcutsModal open={showShortcuts} onClose={() => setShowShortcuts(false)} />
+      <ContextMenu editor={editorRef} menu={contextMenu} onClose={() => setContextMenu(null)} />
+      <input
+        ref={imageInputRef}
+        type="file"
+        aria-label="Import image file"
+        accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,image/bmp"
+        style={{ display: 'none' }}
+      />
     </div>
   );
 }
