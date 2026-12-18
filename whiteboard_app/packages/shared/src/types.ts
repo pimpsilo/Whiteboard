@@ -58,11 +58,14 @@ export interface Shape {
 
 export interface Viewport { scrollX: number; scrollY: number; zoom: number; }
 
+export type TimerMusic = 'none' | 'jazz' | 'gospel' | 'easy' | 'quirky';
+
 export interface TimerState {
   durationMs: number;
   endsAt: number | null;   // authoritative wall-clock; clients compute remaining from this
   state: 'idle' | 'running' | 'paused';  // 'expired' is DERIVED via timerRemainingMs()<=0, not stored
   remainingMs: number;
+  music?: TimerMusic;      // optional instrumental countdown music ('none' = silent)
 }
 
 export type BoardBackground = 'plain' | 'ruled' | 'dotted' | 'graph';

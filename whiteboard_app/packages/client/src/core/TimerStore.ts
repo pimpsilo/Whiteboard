@@ -2,6 +2,7 @@ import {
   defaultTimer,
   timerRemainingMs,
   isTimerExpired,
+  type TimerMusic,
   type TimerState,
   type DocOp,
 } from '@wb/shared';
@@ -62,6 +63,7 @@ export class TimerStore {
       endsAt: now + remaining,      // provisional; server re-stamps authoritatively
       state: 'running',
       remainingMs: remaining,
+      music: this.timer.music ?? 'none',
     });
   }
 
@@ -73,6 +75,7 @@ export class TimerStore {
       endsAt: null,
       state: 'paused',
       remainingMs: remaining,
+      music: this.timer.music ?? 'none',
     });
   }
 
@@ -83,6 +86,7 @@ export class TimerStore {
       endsAt: null,
       state: 'idle',
       remainingMs: this.timer.durationMs,
+      music: this.timer.music ?? 'none',
     });
   }
 
@@ -94,6 +98,20 @@ export class TimerStore {
       endsAt: null,
       state: 'idle',
       remainingMs: d,
+      music: this.timer.music ?? 'none',
+    });
+  }
+
+  /** Set the board-wide timer music mode ('none' | 'jazz' | 'gospel' | 'easy' | 'quirky'). */
+  setMusic(music: TimerMusic, now: number = Date.now()) {
+    const running = this.timer.state === 'running';
+    const remaining = this.remainingMs(now);
+    this.applyLocalAndEmit({
+      durationMs: this.timer.durationMs,
+      endsAt: running ? (this.timer.endsAt ?? now + remaining) : null,
+      state: this.timer.state,
+      remainingMs: running ? remaining : this.timer.remainingMs,
+      music,
     });
   }
 

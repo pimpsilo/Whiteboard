@@ -15,6 +15,7 @@ export function ExportMenu({ editor, isOwner = false }: { editor: React.MutableR
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const mergeFileRef = useRef<HTMLInputElement>(null);
 
   const scope: ExportScope = editor.current ? scopeFromEditor(editor.current) : { kind: 'board' };
   const scopeLabel = scope.kind === 'board' ? 'whole board' : scope.kind === 'frame' ? 'frame' : `selection (${scope.ids.length})`;
@@ -31,6 +32,13 @@ export function ExportMenu({ editor, isOwner = false }: { editor: React.MutableR
     e.target.value = '';
     if (!file || !editor.current) return;
     await run('Importing…', async () => { await importWbxIntoEditor(editor.current!, file); });
+  };
+
+  const onMergeFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editor.current) return;
+    await run('Inserting…', async () => { await importWbxIntoEditor(editor.current!, file, { replace: false }); });
   };
 
   const ed = () => editor.current!;
@@ -71,12 +79,27 @@ export function ExportMenu({ editor, isOwner = false }: { editor: React.MutableR
           <div style={{ borderTop: '1px solid #ebecf0', margin: '6px 0' }} />
           <button
             type="button"
+            title="Insert shapes from a .wbx file onto the current board without replacing existing content"
+            style={btn}
+            onClick={() => mergeFileRef.current?.click()}
+          >
+            Insert .wbx (merge)…
+          </button>
+          <input
+            ref={mergeFileRef}
+            type="file"
+            accept=".wbx,application/zip"
+            onChange={onMergeFile}
+            style={{ display: 'none' }}
+          />
+          <button
+            type="button"
             disabled={!isOwner}
-            title={isOwner ? 'Import a .wbx file and sync to all users' : 'Only the Board Owner can import .wbx files'}
+            title={isOwner ? 'Replace entire board with a .wbx file and sync to all users' : 'Only the Board Owner can replace the board with .wbx'}
             style={{ ...btn, color: isOwner ? '#172b4d' : '#a5adba', cursor: isOwner ? 'pointer' : 'not-allowed' }}
             onClick={() => { if (isOwner) fileRef.current?.click(); }}
           >
-            {isOwner ? 'Import .wbx…' : 'Import .wbx (Owner only)'}
+            {isOwner ? 'Replace board (.wbx)…' : 'Replace board (.wbx, Owner only)'}
           </button>
           <input
             ref={fileRef}

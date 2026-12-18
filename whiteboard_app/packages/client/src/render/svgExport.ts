@@ -4,6 +4,7 @@ import {
 } from '@wb/shared';
 import { unionBounds } from './sceneDraw.js';
 import { assetUrl } from '../core/assets.js';
+import { shapeGeometry } from './shapeSvg.js';
 
 /**
  * SVG export: a serializer over the shape model. Produces a STANDALONE, self-contained .svg
@@ -114,6 +115,12 @@ function cylinderEl(s: Shape): string {
 
 function libraryShapeEl(s: Shape): string {
   const kind = s.kind || '';
+  if (kind === 'custom_svg' && typeof s.meta?.svg === 'string') {
+    const raw = s.meta.svg
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<svg x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}" overflow="visible">${raw}</svg>`;
+  }
   switch (kind) {
     case 'ellipse': case 'circle': case 'net_cloud': return ellipseEl(s);
     case 'diamond': return diamondEl(s);
@@ -121,7 +128,19 @@ function libraryShapeEl(s: Shape): string {
     case 'parallelogram': return parallelogramEl(s);
     case 'db_cylinder': return cylinderEl(s);
     case 'roundrect': return rectEl({ ...s, style: { ...s.style, radius: Math.max(10, s.style.radius ?? 10) } });
-    default: return rectEl(s);
+    case 'rect': return rectEl(s);
+    default: {
+      const inner = shapeGeometry(kind, {
+        width: s.width,
+        height: s.height,
+        fill: s.style.fill || '#ffffff',
+        stroke: s.style.stroke || '#334155',
+        strokeWidth: s.style.strokeWidth ?? 1.5,
+        strokeStyle: s.style.strokeStyle ?? 'solid',
+        radius: s.style.radius,
+      });
+      return `<svg x="${s.x}" y="${s.y}" width="${s.width}" height="${s.height}" overflow="visible">${inner}</svg>`;
+    }
   }
 }
 

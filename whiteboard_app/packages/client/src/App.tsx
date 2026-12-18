@@ -5,6 +5,8 @@ import { Editor } from './core/Editor.js';
 import { SyncClient } from './core/SyncClient.js';
 import { PresenceManager } from './core/Presence.js';
 import { uploadAsset, assetUrl } from './core/assets.js';
+import { addEmojiShape, addLibraryShape } from './core/StyleOps.js';
+import { loadPaletteConfig } from './core/customPalette.js';
 import { Toolbar } from './ui/Toolbar.js';
 import { StylePanel } from './ui/StylePanel.js';
 import { InlineTextEditor } from './ui/InlineTextEditor.js';
@@ -351,6 +353,42 @@ export function App() {
     };
     const onDragOver = (e: DragEvent) => { e.preventDefault(); };
     const onDrop = (e: DragEvent) => {
+      const shapeJson = e.dataTransfer?.getData('application/x-wb-shape');
+      if (shapeJson) {
+        e.preventDefault();
+        const ed = editorRef.current;
+        const st = stageRef.current;
+        if (ed && st) {
+          try {
+            const payload = JSON.parse(shapeJson) as {
+              kind: string;
+              emoji?: string;
+              custom?: { label: string; svg: string; width: number; height: number };
+            };
+            const rect = st.getBoundingClientRect();
+            const vp = ed.viewport;
+            const wx = vp.scrollX + (e.clientX - rect.left) / vp.zoom;
+            const wy = vp.scrollY + (e.clientY - rect.top) / vp.zoom;
+            if (payload.emoji) {
+              addEmojiShape(ed, payload.emoji, { x: Math.round(wx - 36), y: Math.round(wy - 36) });
+            } else {
+              const w = payload.custom?.width ?? 140;
+              const h = payload.custom?.height ?? 80;
+              addLibraryShape(
+                ed,
+                payload.kind,
+                { x: Math.round(wx - w / 2), y: Math.round(wy - h / 2) },
+                payload.custom,
+                loadPaletteConfig().showNameOnBoard,
+              );
+            }
+            window.dispatchEvent(new CustomEvent('wb:selection-changed'));
+          } catch {
+            // ignore malformed drop payload
+          }
+        }
+        return;
+      }
       const f = [...(e.dataTransfer?.files ?? [])].find((x) => x.type.startsWith('image/'));
       if (f) { e.preventDefault(); void addImageShape(f); }
     };

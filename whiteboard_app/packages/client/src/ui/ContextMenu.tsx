@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { COLOR_PRESETS, type Shape } from '@wb/shared';
 import type { Editor } from '../core/Editor.js';
 import { applyStyleToSelection } from '../core/StyleOps.js';
+import { addCustomSvgItem, addCustomTab, loadPaletteConfig } from '../core/customPalette.js';
+import { serializeShapesToSvg } from '../render/svgExport.js';
+import { AlignIconButton, type AlignOp } from './AlignIcons.js';
 import { pushRecent } from './StylePanel.js';
 
 export interface ContextMenuState {
@@ -19,11 +22,16 @@ export function ContextMenu({
   onClose: () => void;
 }) {
   const [tagDraft, setTagDraft] = useState('');
+  const [alignTarget, setAlignTarget] = useState<'selection' | 'frame'>('selection');
+  const [addLibOpen, setAddLibOpen] = useState(false);
+  const [libName, setLibName] = useState('');
+  const [libTabId, setLibTabId] = useState('');
   const [, setTick] = useState(0);
 
   useEffect(() => {
     if (!menu) return;
     setTagDraft('');
+    setAddLibOpen(false);
     const onDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && target.closest('[data-wb-context-menu="true"]')) return;
@@ -174,6 +182,52 @@ export function ContextMenu({
       {itemBtn('Group', () => { ed.group(); }, !canGroup, canGroup ? undefined : 'Select 2+ shapes outside tables to group')}
       {itemBtn('Ungroup', () => { ed.ungroup(); }, !canUngroup)}
 
+      {(() => {
+        const frame = ed.containingFrame(selected);
+        if (selected.length < 2 && !frame) return null;
+        const effectiveTarget: 'selection' | 'frame' =
+          alignTarget === 'frame' && frame ? 'frame' : 'selection';
+        const canAlign = selected.length >= 2 || (effectiveTarget === 'frame' && selected.length >= 1 && !!frame);
+        const canDist = selected.length >= 3;
+        const abtn = (op: AlignOp, label: string, enabled: boolean) => (
+          <AlignIconButton
+            key={op}
+            op={op}
+            label={label}
+            disabled={!enabled}
+            onClick={() => { ed.alignSelection(op, effectiveTarget); onClose(); }}
+          />
+        );
+        return (
+          <>
+            <div style={{ height: 1, background: '#ebecf0', margin: '4px 0' }} />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 10px 4px' }}>
+              <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#5e6c84' }}>Align</span>
+              {frame && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: '#172b4d', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={effectiveTarget === 'frame'}
+                    onChange={(e) => setAlignTarget(e.target.checked ? 'frame' : 'selection')}
+                  />
+                  To Frame
+                </label>
+              )}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, padding: '0 10px 6px' }}>
+              {abtn('left', 'Align Left', canAlign)}
+              {abtn('center', 'Align Center', canAlign)}
+              {abtn('right', 'Align Right', canAlign)}
+              {abtn('dist-h', 'Distribute Horizontally', canDist)}
+              {abtn('top', 'Align Top', canAlign)}
+              {abtn('middle', 'Align Middle', canAlign)}
+              {abtn('bottom', 'Align Bottom', canAlign)}
+              {abtn('dist-v', 'Distribute Vertically', canDist)}
+            </div>
+          </>
+        );
+      })()}
+
       <div style={{ height: 1, background: '#ebecf0', margin: '4px 0' }} />
 
       <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#5e6c84', padding: '4px 10px 4px' }}>
@@ -308,6 +362,101 @@ export function ContextMenu({
           </div>
         )}
       </div>
+
+      <div style={{ height: 1, background: '#ebecf0', margin: '4px 0' }} />
+
+      {!addLibOpen ? (
+        <button
+          type="button"
+          onClick={() => {
+            const cfg = loadPaletteConfig();
+            const firstCustom = cfg.tabs.find((t) => t.custom && !t.hidden);
+            const firstVisible = cfg.tabs.find((t) => !t.hidden);
+            const defaultName =
+              selected[0]?.name?.trim() ||
+              selected[0]?.text?.trim() ||
+              (selected[0]?.kind === 'custom_svg' ? 'Custom SVG' : 'Custom Shape');
+            setLibName(defaultName);
+            setLibTabId(firstCustom?.id ?? firstVisible?.id ?? '__new__');
+            setAddLibOpen(true);
+          }}
+          style={{
+            display: 'block',
+            width: '100%',
+            textAlign: 'left',
+            padding: '6px 10px',
+            border: 'none',
+            background: 'transparent',
+            color: '#172b4d',
+            fontSize: 12,
+            cursor: 'pointer',
+          }}
+        >
+          Add to Shape Library…
+        </button>
+      ) : (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            let cfg = loadPaletteConfig();
+            let targetTab = libTabId;
+            if (!targetTab || targetTab === '__new__') {
+              const res = addCustomTab(cfg, 'Custom');
+              cfg = res.cfg;
+              targetTab = res.tabId;
+            }
+            const first = selected[0];
+            const svg =
+              selected.length === 1 &&
+              first?.type === 'shape' &&
+              first.kind === 'custom_svg' &&
+              typeof first.meta?.svg === 'string'
+                ? first.meta.svg
+                : await serializeShapesToSvg(selected, { padding: 4 });
+            addCustomSvgItem(cfg, targetTab, libName.trim() || 'Custom Shape', svg);
+            setAddLibOpen(false);
+            onClose();
+          }}
+          style={{ padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 5 }}
+        >
+          <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: '#5e6c84' }}>
+            Add to Shape Library
+          </div>
+          <input
+            type="text"
+            value={libName}
+            onChange={(e) => setLibName(e.target.value)}
+            onKeyDown={(e) => e.stopPropagation()}
+            placeholder="Shape name…"
+            style={{ fontSize: 11, padding: '4px 6px', borderRadius: 4, border: '1px solid #c1c7d0' }}
+          />
+          <select
+            value={libTabId}
+            onChange={(e) => setLibTabId(e.target.value)}
+            style={{ fontSize: 11, padding: '4px 6px', borderRadius: 4, border: '1px solid #c1c7d0', background: '#fff' }}
+          >
+            {loadPaletteConfig().tabs.filter((t) => !t.hidden).map((t) => (
+              <option key={t.id} value={t.id}>{t.label}</option>
+            ))}
+            <option value="__new__">+ New "Custom" tab</option>
+          </select>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+            <button
+              type="button"
+              onClick={() => setAddLibOpen(false)}
+              style={{ fontSize: 11, padding: '3px 8px', borderRadius: 4, border: '1px solid #c1c7d0', background: '#fff', cursor: 'pointer' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              style={{ fontSize: 11, fontWeight: 600, padding: '3px 8px', borderRadius: 4, border: '1px solid #2684ff', background: '#2684ff', color: '#fff', cursor: 'pointer' }}
+            >
+              Save
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }

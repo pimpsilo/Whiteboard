@@ -7,7 +7,7 @@ import { Renderer } from './Renderer.js';
 import { PointerStateMachine } from './PointerStateMachine.js';
 import { UndoStack, type Command } from './UndoStack.js';
 import type { PresenceManager } from './Presence.js';
-import { assetUrl } from './assets.js';
+import { assetUrl, putAsset } from './assets.js';
 
 /** Minimal op-sink the Editor talks to (wired to SyncClient by the app shell). */
 export interface EditorSync {
@@ -116,11 +116,14 @@ export class Editor {
   private overlayDirty = true;
   private rafId: number | null = null;
 
+  private handleRedrawScene = () => this.markScene();
+
   constructor(private stage: HTMLElement) {
     this.renderer = new Renderer(stage, this);
     this.input = new PointerStateMachine(stage, this);
     this.wireIntents();
     stage.addEventListener('wheel', this.handleWheel, { passive: false });
+    window.addEventListener('wb:redraw-scene', this.handleRedrawScene);
     this.loop();
   }
 
@@ -130,6 +133,7 @@ export class Editor {
       this.rafId = null;
     }
     this.stage.removeEventListener('wheel', this.handleWheel);
+    window.removeEventListener('wb:redraw-scene', this.handleRedrawScene);
     this.input.destroy();
     this.renderer.destroy();
   }
@@ -406,6 +410,7 @@ export class Editor {
           const i = this.shapes.findIndex((x) => x.id === s.id);
           if (i >= 0) this.shapes[i] = s; else { this.shapes.push(s); this.refreshZIndexMap(); }
           this.reindexShape(s);
+          this.markOverlay();
           break;
         }
         case 'delete': {
@@ -415,6 +420,7 @@ export class Editor {
           this.index.remove(op.id);
           this.selection.delete(op.id);
           this.markScene();
+          this.markOverlay();
           break;
         }
         case 'reorder': {
@@ -821,9 +827,17 @@ export class Editor {
   /** In-app clipboard (deep shape snapshots). Not the OS clipboard — purely local/on-host. */
   private clipboard: Shape[] = [];
 
-  /** Copy the current selection to the in-app clipboard. */
+  /** Copy the current selection to the in-app + cross-tab clipboard. */
   copy(): void {
     this.clipboard = this.shapes.filter((s) => this.selection.has(s.id)).map(cloneShape);
+    try {
+      localStorage.setItem(
+        'wb_clipboard_v1',
+        JSON.stringify({ sourceBoardId: this.boardId, shapes: this.clipboard }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
   }
 
   /** Cut = copy the selection, then delete it as one logical action. */
@@ -833,10 +847,34 @@ export class Editor {
     for (const id of ids) this.deleteShape(id);
   }
 
-  /** Paste the clipboard with fresh ids, offset so copies are visible; selects the new shapes. */
-  paste(offset = 16): void {
-    if (this.clipboard.length === 0) return;
-    const fresh = this.clipboard.map((s) => ({ ...cloneShape(s), id: newId(s.type === 'connector' ? 'c' : 's'), x: s.x + offset, y: s.y + offset }));
+  /**
+   * Insert a block of shapes (from cross-board paste or `.wbx` merge) with fresh ids,
+   * remapped internal parent/connector references, and a single undo step.
+   */
+  insertShapes(shapes: Shape[], offset = 0): void {
+    if (shapes.length === 0) return;
+    const idMap = new Map<string, string>();
+    for (const s of shapes) idMap.set(s.id, newId(s.type === 'connector' ? 'c' : 's'));
+
+    const fresh: Shape[] = shapes.map((orig) => {
+      const s = cloneShape(orig);
+      s.id = idMap.get(orig.id)!;
+      s.x += offset;
+      s.y += offset;
+      s.parentId = s.parentId && idMap.has(s.parentId) ? idMap.get(s.parentId)! : null;
+      if (s.type === 'connector') {
+        if (s.from?.shapeId) {
+          if (idMap.has(s.from.shapeId)) s.from = { ...s.from, shapeId: idMap.get(s.from.shapeId)! };
+          else if (!this.byId.has(s.from.shapeId)) s.from = { ...s.from, shapeId: undefined };
+        }
+        if (s.to?.shapeId) {
+          if (idMap.has(s.to.shapeId)) s.to = { ...s.to, shapeId: idMap.get(s.to.shapeId)! };
+          else if (!this.byId.has(s.to.shapeId)) s.to = { ...s.to, shapeId: undefined };
+        }
+      }
+      return s;
+    });
+
     const cmd: Command = {
       do: () => {
         this.selection.clear();
@@ -847,6 +885,50 @@ export class Editor {
       undo: () => { for (const s of fresh) this.removeOne(s.id); this.markScene(); this.markOverlay(); this.notifySelection(); },
     };
     this.undo.push(cmd);
+  }
+
+  /** Paste from local or cross-tab clipboard with fresh ids, rehosting images across boards. */
+  paste(offset = 16): void {
+    let sourceBoardId = this.boardId;
+    let items = this.clipboard;
+    try {
+      const raw = localStorage.getItem('wb_clipboard_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sourceBoardId?: string; shapes?: Shape[] };
+        if (Array.isArray(parsed.shapes) && parsed.shapes.length > 0) {
+          items = parsed.shapes;
+          if (parsed.sourceBoardId) sourceBoardId = parsed.sourceBoardId;
+        }
+      }
+    } catch {
+      // fall back to in-memory clipboard
+    }
+    if (items.length === 0) return;
+
+    if (sourceBoardId && this.boardId && sourceBoardId !== this.boardId) {
+      const targetBoardId = this.boardId;
+      const snapshot = items.map(cloneShape);
+      void (async () => {
+        for (const s of snapshot) {
+          if (s.type === 'image' && s.assetId) {
+            try {
+              const res = await fetch(assetUrl(sourceBoardId, s.assetId));
+              if (res.ok) {
+                const bytes = new Uint8Array(await res.arrayBuffer());
+                const mime = res.headers.get('Content-Type') || 'image/png';
+                await putAsset(targetBoardId, s.assetId, bytes, mime);
+              }
+            } catch {
+              // continue inserting even if an asset fetch fails
+            }
+          }
+        }
+        this.insertShapes(snapshot, offset);
+      })();
+      return;
+    }
+
+    this.insertShapes(items, offset);
   }
 
   /** Duplicate the selection in place (copy + paste), feature 9. */
@@ -1023,6 +1105,100 @@ export class Editor {
     }
     this.markOverlay();
     this.notifySelection();
+  }
+
+  /** Return the frame containing all given non-frame shapes' centers, or null. */
+  containingFrame(shapes: Shape[]): Shape | null {
+    if (shapes.length === 0) return null;
+    const nonFrames = shapes.filter((s) => s.type !== 'frame');
+    if (nonFrames.length === 0) return null;
+    for (const f of this.shapes) {
+      if (f.type !== 'frame') continue;
+      const allIn = nonFrames.every((s) => {
+        const cx = s.x + s.width / 2;
+        const cy = s.y + s.height / 2;
+        return cx >= f.x && cx <= f.x + f.width && cy >= f.y && cy <= f.y + f.height;
+      });
+      if (allIn) return f;
+    }
+    return null;
+  }
+
+  /** Align or distribute the selected shapes relative to themselves or their containing frame. */
+  alignSelection(
+    op: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'dist-h' | 'dist-v',
+    target: 'selection' | 'frame' = 'selection',
+  ): void {
+    const sel = this.shapes.filter((s) => this.selection.has(s.id) && s.type !== 'connector' && s.type !== 'group');
+    if (sel.length === 0) return;
+
+    const frame = target === 'frame' ? this.containingFrame(sel) : null;
+    if (target === 'frame' && !frame) return;
+    if (target === 'selection' && sel.length < 2) return;
+    if ((op === 'dist-h' || op === 'dist-v') && sel.length < 3) return;
+
+    let ref: Bounds;
+    if (frame) {
+      ref = { x0: frame.x, y0: frame.y, x1: frame.x + frame.width, y1: frame.y + frame.height };
+    } else {
+      ref = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      for (const s of sel) {
+        if (s.x < ref.x0) ref.x0 = s.x;
+        if (s.y < ref.y0) ref.y0 = s.y;
+        if (s.x + s.width > ref.x1) ref.x1 = s.x + s.width;
+        if (s.y + s.height > ref.y1) ref.y1 = s.y + s.height;
+      }
+    }
+
+    const start = new Map<string, Geom>(sel.map((s) => [s.id, geomOf(s)]));
+    const nextPos = new Map<string, { x: number; y: number }>();
+
+    if (op === 'dist-h') {
+      const sorted = [...sel].sort((a, b) => a.x - b.x);
+      const totalW = sorted.reduce((sum, s) => sum + s.width, 0);
+      const span = ref.x1 - ref.x0;
+      const gap = (span - totalW) / Math.max(1, sorted.length - 1);
+      let curX = ref.x0;
+      for (const s of sorted) {
+        nextPos.set(s.id, { x: curX, y: s.y });
+        curX += s.width + gap;
+      }
+    } else if (op === 'dist-v') {
+      const sorted = [...sel].sort((a, b) => a.y - b.y);
+      const totalH = sorted.reduce((sum, s) => sum + s.height, 0);
+      const span = ref.y1 - ref.y0;
+      const gap = (span - totalH) / Math.max(1, sorted.length - 1);
+      let curY = ref.y0;
+      for (const s of sorted) {
+        nextPos.set(s.id, { x: s.x, y: curY });
+        curY += s.height + gap;
+      }
+    } else {
+      const refCx = (ref.x0 + ref.x1) / 2;
+      const refCy = (ref.y0 + ref.y1) / 2;
+      for (const s of sel) {
+        let x = s.x;
+        let y = s.y;
+        if (op === 'left') x = ref.x0;
+        else if (op === 'center') x = refCx - s.width / 2;
+        else if (op === 'right') x = ref.x1 - s.width;
+        else if (op === 'top') y = ref.y0;
+        else if (op === 'middle') y = refCy - s.height / 2;
+        else if (op === 'bottom') y = ref.y1 - s.height;
+        nextPos.set(s.id, { x, y });
+      }
+    }
+
+    const changed = sel.some((s) => {
+      const np = nextPos.get(s.id);
+      return np && (Math.abs(np.x - s.x) > 0.01 || Math.abs(np.y - s.y) > 0.01);
+    });
+    if (!changed) return;
+
+    this.commitGeometry(start, (s) => {
+      const np = nextPos.get(s.id);
+      if (np) { s.x = np.x; s.y = np.y; }
+    });
   }
 
   /**

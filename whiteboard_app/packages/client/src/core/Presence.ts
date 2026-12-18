@@ -115,8 +115,24 @@ export class PresenceManager {
   applyRemote(p: Presence) {
     if (!p || !p.userId) return;
     if (this.self && p.userId === this.self.userId) return; // never track ourselves
+    const wasPresenting = !!this.peers.get(p.userId)?.presenting;
     this.peers.set(p.userId, p);
     this.lastSeen.set(p.userId, Date.now());
+    if (!wasPresenting && p.presenting) {
+      // Anyone starting "Follow me" immediately snaps all other users to their viewport.
+      this.presenting = false;
+      this.following = p.userId;
+      if (p.viewport && this.editor) {
+        this.editor.viewport = {
+          scrollX: p.viewport.scrollX,
+          scrollY: p.viewport.scrollY,
+          zoom: p.viewport.zoom,
+        };
+        this.editor.markScene();
+      }
+    } else if (wasPresenting && !p.presenting && this.following === p.userId) {
+      this.following = null;
+    }
     if (p.cursor) {
       const a = this.anims.get(p.userId);
       if (!a) {
@@ -151,8 +167,15 @@ export class PresenceManager {
   /** "Follow them": ease our viewport toward the given peer's broadcast viewport. */
   followPeer(userId: string | null) { this.setFollowing(userId); }
 
-  /** "Follow me" / presenter: broadcast presenting so peers can lock onto us. */
-  presentToAll(on: boolean) { this.presenting = on; this.editor?.markOverlay(); }
+  /** "Follow me" / presenter: broadcast presenting immediately so peers snap to us. */
+  presentToAll(on: boolean) {
+    this.presenting = on;
+    if (on) this.following = null;
+    this.lastSentSig = '';
+    this.lastSendT = 0;
+    this.sendIfDue(performance.now());
+    this.editor?.markOverlay();
+  }
 
   /** Convenience: start following whoever is presenting (if anyone). */
   followPresenter(): boolean {

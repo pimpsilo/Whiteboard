@@ -172,12 +172,77 @@ function viewportDropPoint(editor: Editor): { x: number; y: number } {
  * `at` is an optional world-space position (e.g. a drop point from the Toolbar);
  * when omitted a viewport-relative fallback is used.
  */
+export function addEmojiShape(
+  editor: Editor,
+  emoji: string,
+  at?: { x: number; y: number },
+): Shape {
+  const drop = at ?? viewportDropPoint(editor);
+  const shape: Shape = {
+    id: newId('s'),
+    type: 'text',
+    x: drop.x,
+    y: drop.y,
+    width: 72,
+    height: 72,
+    rotation: 0,
+    zIndex: editor.shapes.length,
+    parentId: null,
+    style: defaultStyle({ fill: 'transparent', stroke: 'none', strokeWidth: 0, fontSize: 48, align: 'center' }),
+    text: emoji,
+    name: emoji,
+  };
+  const sink = editor as unknown as OpSink & { deleteShape?: (id: string) => void };
+  const cmd: Command = {
+    do() {
+      if (typeof sink.addShape === 'function') sink.addShape(shape);
+      else {
+        editor.shapes.push(shape);
+        emitUpsert(editor, shape);
+        editor.rebuildIndex();
+        editor.markScene();
+      }
+      editor.selection.clear();
+      editor.selection.add(shape.id);
+      editor.markOverlay();
+    },
+    undo() {
+      if (typeof sink.deleteShape === 'function') sink.deleteShape(shape.id);
+      else {
+        const i = editor.shapes.findIndex((s) => s.id === shape.id);
+        if (i >= 0) editor.shapes.splice(i, 1);
+        editor.rebuildIndex();
+        editor.markScene();
+      }
+      editor.selection.delete(shape.id);
+      editor.markOverlay();
+    },
+  };
+  editor.undo.push(cmd);
+  cmd.do();
+  return shape;
+}
+
 export function addLibraryShape(
   editor: Editor,
   kind: string,
   at?: { x: number; y: number },
+  custom?: { label: string; svg: string; width: number; height: number },
+  showNameOnBoard?: boolean,
 ): Shape {
   const shape = makeLibraryShape(kind, at ?? viewportDropPoint(editor));
+  if (custom) {
+    shape.type = 'shape';
+    shape.kind = 'custom_svg';
+    shape.width = custom.width;
+    shape.height = custom.height;
+    shape.name = custom.label;
+    shape.style = defaultStyle({ fill: 'transparent', stroke: 'none', strokeWidth: 0 });
+    shape.meta = { svg: custom.svg };
+  }
+  if (showNameOnBoard && shape.name) {
+    shape.text = shape.name;
+  }
   shape.zIndex = editor.shapes.length;
 
   const sink = editor as unknown as OpSink & { deleteShape?: (id: string) => void };

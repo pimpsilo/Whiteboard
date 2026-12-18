@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { DocOp, TimerState } from '@wb/shared';
+import type { DocOp, TimerMusic, TimerState } from '@wb/shared';
 import type { Editor } from '../core/Editor.js';
 import { TimerStore, formatRemaining } from '../core/TimerStore.js';
+import { TimerMusicPlayer, playShipsBell, unlockTimerAudio } from '../core/timerAudio.js';
 
 /**
  * Shared, board-level countdown (feature 4).
@@ -61,7 +62,8 @@ export function TimerBar({ editor }: { editor: React.MutableRefObject<Editor | n
   // Tick only re-reads the DERIVED remaining value; it is not a countdown.
   const [, setTick] = useState(0);
   const [editingDuration, setEditingDuration] = useState(false);
-  const audioRef = useRef<boolean>(false);
+  const musicPlayerRef = useRef<TimerMusicPlayer | null>(null);
+  if (!musicPlayerRef.current) musicPlayerRef.current = new TimerMusicPlayer();
 
   // Resolve the shared store once the Editor exists (it is created in App's effect).
   useEffect(() => {
@@ -99,15 +101,26 @@ export function TimerBar({ editor }: { editor: React.MutableRefObject<Editor | n
     if (!store) return;
     const id = window.setInterval(() => {
       setTick((t) => t + 1); // force re-read of store.remainingMs() (derived, not local)
-      if (store.consumeExpiry()) fireExpiryCue(audioRef);
+      if (store.consumeExpiry()) {
+        musicPlayerRef.current?.stop();
+        playShipsBell();
+      }
     }, 250);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      musicPlayerRef.current?.stop();
+    };
   }, [store]);
 
   const st: TimerState | null = store ? store.state : null;
   const remaining = store ? store.remainingMs() : 0;
   const expired = store ? store.expired() : false;
   const running = st?.state === 'running';
+  const music: TimerMusic = st?.music ?? 'none';
+
+  useEffect(() => {
+    musicPlayerRef.current?.sync(running && !expired, music);
+  }, [running, expired, music]);
 
   const label = useMemo(() => formatRemaining(remaining), [remaining]);
 
@@ -183,9 +196,35 @@ export function TimerBar({ editor }: { editor: React.MutableRefObject<Editor | n
       {/* Controls */}
       {running
         ? btn('Pause timer', '⏸', () => store?.pause())
-        : btn('Start timer', '▶', () => store?.start(), { disabled: !store })}
+        : btn('Start timer', '▶', () => { unlockTimerAudio(); store?.start(); }, { disabled: !store })}
       {btn('Reset timer', '⟲', () => store?.reset(), { disabled: !store })}
       {btn('Set duration', '⏱', () => setEditingDuration((v) => !v), { active: editingDuration, disabled: !store })}
+      <select
+        aria-label="Timer music"
+        title="Timer background music"
+        disabled={!store}
+        value={music}
+        onChange={(e) => {
+          unlockTimerAudio();
+          store?.setMusic(e.target.value as TimerMusic);
+        }}
+        style={{
+          height: 26,
+          fontSize: 11,
+          padding: '0 6px',
+          borderRadius: 5,
+          border: '1px solid #c1c7d0',
+          background: '#fff',
+          color: '#172b4d',
+          cursor: store ? 'pointer' : 'default',
+        }}
+      >
+        <option value="none">Silent</option>
+        <option value="jazz">Jazz</option>
+        <option value="gospel">Gospel Jam</option>
+        <option value="easy">Easy Listening</option>
+        <option value="quirky">Quirky Countdown</option>
+      </select>
 
       {/* Set-duration popover */}
       {editingDuration && store && (
@@ -293,26 +332,4 @@ function CustomDuration({ onSet }: { onSet: (ms: number) => void }) {
       </button>
     </div>
   );
-}
-
-/** One-shot expiry cue: visual is handled by state; optionally beep via WebAudio (no asset). */
-function fireExpiryCue(guard: React.MutableRefObject<boolean>) {
-  // Visual flash is driven by `expired` state. Try a short beep; ignore if unavailable.
-  try {
-    const AC: typeof AudioContext | undefined =
-      (window as any).AudioContext || (window as any).webkitAudioContext;
-    if (!AC) return;
-    const ctx = new AC();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.frequency.value = 880;
-    gain.gain.value = 0.08;
-    osc.connect(gain).connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.25);
-    osc.onended = () => ctx.close();
-    guard.current = true;
-  } catch {
-    /* no audio in this environment — visual cue only */
-  }
 }
